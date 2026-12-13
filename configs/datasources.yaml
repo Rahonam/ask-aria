@@ -1,0 +1,24 @@
+# Ask ARIA Data Sources & Governance Configuration
+
+structured:
+  default_source: aria_duckdb
+  sources:
+    - name: aria_duckdb
+      type: duckdb
+      path: data/runtime/aria_funds.duckdb
+      read_only: true
+      description: "Primary investment fund universe, monthly performance history, holdings exposures, and status history."
+
+unstructured:
+  docs_dir: data/runtime/docs
+  vector_store:
+    backend: qdrant_local
+    path: data/runtime/qdrant
+    collection: aria_documents
+
+hitl:
+  # Options: off | high_risk | always
+  toolcall_userconfirm: off
+  toolresult_userreview: false
+  max_reflection_retries: 2
+  escalation_score_threshold: 0.7

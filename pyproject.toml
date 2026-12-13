@@ -1,0 +1,67 @@
+[project]
+name = "ask-aria"
+version = "0.1.0"
+description = "Ask ARIA (Analytics, Research, and Insights Assistant) - Multi-agent investment research platform built on LangGraph and LangChain"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "duckdb>=1.1.0",
+    "fpdf2>=2.8.0",
+    "httpx>=0.27.0",
+    "langchain>=0.3.0",
+    "langchain-core>=0.3.0",
+    "langchain-ollama>=0.3.0",
+    "langgraph>=0.3.0",
+    "langgraph-checkpoint-sqlite>=2.0.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "pyyaml>=6.0.2",
+    "rich>=13.9.0",
+    "sqlglot>=25.0.0",
+    "typer>=0.12.0",
+]
+
+[project.optional-dependencies]
+cloud = [
+    "langchain-anthropic>=0.3.0",
+    "langchain-groq>=0.2.0",
+    "langchain-openai>=0.3.0",
+]
+embeddings = [
+    "fastembed>=0.4.0",
+]
+dev = [
+    "mypy>=1.13.0",
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.8.0",
+    "types-PyYAML>=6.0.12",
+]
+
+[project.scripts]
+aria = "aria.cli:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/aria"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = "src"
+packages = ["aria"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

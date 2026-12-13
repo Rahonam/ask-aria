@@ -1,0 +1,100 @@
+# Ask ARIA Model Configuration & Presets
+# Default preset uses local Ollama inference with a shared open-weight model.
+
+active_preset: local-default
+
+presets:
+  local-default:
+    description: "Default local configuration using Ollama (qwen3.5:4b-mlx) across all agents"
+    defaults:
+      provider: ollama
+      model: qwen3.5:4b-mlx
+      temperature: 0.1
+      num_ctx: 8192
+      reasoning: false
+    agents:
+      supervisor:
+        provider: ollama
+        model: qwen3.5:4b-mlx
+        temperature: 0.1
+      structured:
+        provider: ollama
+        model: qwen3.5:4b-mlx
+        temperature: 0.0
+      rag:
+        provider: ollama
+        model: qwen3.5:4b-mlx
+        temperature: 0.1
+      analytics:
+        provider: ollama
+        model: qwen3.5:4b-mlx
+        temperature: 0.0
+      reflection:
+        provider: ollama
+        model: qwen3.5:4b-mlx
+        temperature: 0.0
+    embeddings:
+      provider: fastembed
+      model: BAAI/bge-small-en-v1.5
+      fallback_provider: ollama
+      fallback_model: nomic-embed-text
+
+  local-specialized:
+    description: "Role-specialized local preset with dedicated coding and reasoning models"
+    defaults:
+      provider: ollama
+      model: qwen2.5:14b
+      temperature: 0.1
+      num_ctx: 16384
+    agents:
+      supervisor:
+        provider: ollama
+        model: qwen2.5:14b
+      structured:
+        provider: ollama
+        model: qwen2.5-coder:14b
+        temperature: 0.0
+      rag:
+        provider: ollama
+        model: qwen2.5:7b
+      analytics:
+        provider: ollama
+        model: qwen2.5-coder:14b
+        temperature: 0.0
+      reflection:
+        provider: ollama
+        model: qwen2.5:14b
+        temperature: 0.0
+    embeddings:
+      provider: fastembed
+      model: BAAI/bge-small-en-v1.5
+
+  cloud-openweight:
+    description: "Zero-local-compute preset using open-weight models on Groq/OpenRouter"
+    defaults:
+      provider: groq
+      model: llama-3.3-70b-versatile
+      temperature: 0.1
+      num_ctx: 32768
+    agents:
+      supervisor:
+        provider: groq
+        model: llama-3.3-70b-versatile
+      structured:
+        provider: groq
+        model: llama-3.3-70b-versatile
+        temperature: 0.0
+      rag:
+        provider: groq
+        model: llama-3.1-8b-instant
+      analytics:
+        provider: groq
+        model: llama-3.3-70b-versatile
+        temperature: 0.0
+      reflection:
+        provider: groq
+        model: llama-3.3-70b-versatile
+        temperature: 0.0
+    embeddings:
+      provider: fastembed
+      model: BAAI/bge-small-en-v1.5
