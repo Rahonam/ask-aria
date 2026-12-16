@@ -55,9 +55,9 @@ cd ask-aria
 make setup
 ```
 
-To include optional cloud LLM provider integrations (`langchain-groq`, `langchain-openai`, `langchain-anthropic`) or local `fastembed` embeddings:
+To include optional cloud LLM provider integrations (`langchain-groq`, `langchain-openai`, `langchain-anthropic`):
 ```bash
-uv sync --extra dev --extra cloud --extra embeddings
+uv sync --extra dev --extra cloud
 ```
 
 ### 2. Configure Environment (Optional)
@@ -76,7 +76,18 @@ You can customize the dataset size and seed via the CLI:
 uv run aria seed --funds 2500 --seed 42
 ```
 
-### 4. Verify Setup
+### 4. Ingest Research Documents (Hybrid RAG)
+Index the seeded PDFs, IC meeting notes, `.eml` emails, and macro briefs (or any custom `.pdf`, `.docx`, `.md`, `.txt`, `.eml` files) into the local Qdrant + BM25 hierarchical store:
+```bash
+make ingest
+```
+You can also ingest custom documents with optional metadata tags or inspect hybrid retrieval directly:
+```bash
+uv run aria ingest path/to/memo.pdf --ticker AGTG --doc-type meeting_notes
+uv run aria docs-search "semiconductor concentration liquidity" --ticker AGTG
+```
+
+### 5. Verify Setup
 Run diagnostics to verify seeded data, Ollama connectivity, structured output parsing, and tool-calling support:
 ```bash
 make doctor
@@ -86,16 +97,48 @@ Or inspect available model presets and per-agent resolution:
 uv run aria models
 ```
 
-### 5. Query the Fund Universe
-Inspect configured structured data sources and run a natural-language query through the LangGraph orchestrator:
+### 6. Query the Fund Universe
+Inspect configured structured data sources and run natural-language queries across structured metrics, unstructured documents, or both:
 ```bash
 uv run aria sources
 uv run aria ask "List the top 5 Equity funds by 3-year Sharpe ratio with expense ratio under 0.5%"
+uv run aria ask "What concerns did the IC raise about AGTG in Q3 meeting notes?"
+uv run aria ask "Show AGTG's 3-year Sharpe ratio and summarize recent IC meeting notes and emails for AGTG"
 ```
 
 Enable interactive human-in-the-loop (HITL) SQL approval and node-level trace output:
 ```bash
 uv run aria ask "Show sector exposure for AGTG" --confirm-sql --trace
+```
+
+---
+
+## Sample Verification Commands
+
+Use these commands to verify each subsystem after seeding and ingesting data:
+
+```bash
+# 1. Verify database, document manifest, Ollama connectivity, and structured/tool smoke checks
+uv run aria doctor
+uv run aria doctor --skip-llm   # Storage + Ollama check without running an LLM call
+
+# 2. Inspect model presets and per-agent resolution
+uv run aria models
+uv run aria models --preset local-specialized
+
+# 3. Inspect structured database schemas and row counts
+uv run aria sources
+
+# 4. Verify hybrid vector + BM25 document retrieval and metadata filtering
+uv run aria docs-search "semiconductor concentration liquidity" --ticker AGTG
+uv run aria docs-search "institutional fee rebate" --doc-type email --top-k 3
+
+# 5. Verify end-to-end LangGraph flows (Structured SQL, Unstructured RAG, Dual, and HITL)
+uv run aria ask "List the top 5 Equity funds by 3-year Sharpe ratio with expense ratio under 0.5%" --trace
+uv run aria ask "What concerns did the IC raise about AGTG in Q3 meeting notes?" --trace
+uv run aria ask "Show AGTG's 3-year Sharpe ratio and summarize recent IC meeting notes and emails for AGTG" --trace
+uv run aria ask "How is the fund doing?"                          # Triggers clarification interrupt()
+uv run aria ask "Show sector exposure for AGTG" --confirm-sql     # Triggers SQL HITL confirmation
 ```
 
 ---
@@ -137,14 +180,15 @@ ask-aria/
 │   ├── models.yaml          # Model presets & per-agent defaults
 │   └── datasources.yaml     # Data source & HITL configuration
 ├── src/aria/
-│   ├── agents/              # Structured Data NL2SQL agent & HITL gates
+│   ├── agents/              # Structured NL2SQL & Unstructured Hybrid RAG agents
 │   ├── connectors/
-│   │   └── structured/      # DuckDB, SQLite, CSV/Parquet connectors & sqlglot guardrails
+│   │   ├── structured/      # DuckDB, SQLite, CSV/Parquet connectors & sqlglot guardrails
+│   │   └── unstructured/    # PDF/DOCX/MD/TXT/EML parsers, parent-child chunker, Qdrant+BM25 store
 │   ├── core/                # Settings, per-agent ModelFactory & structured-output helpers
 │   ├── graphs/              # Typed AriaState & LangGraph orchestrator
 │   ├── memory/              # SQLite / in-memory LangGraph checkpointers
 │   ├── seed/                # Deterministic DuckDB & document generator
-│   └── cli.py               # Typer CLI (seed, models, doctor, sources, ask)
+│   └── cli.py               # Typer CLI (seed, ingest, docs-search, models, doctor, sources, ask)
 ├── tests/                   # Unit & integration test suite
 ├── Makefile                 # Developer workflow targets
 └── pyproject.toml           # Project metadata, ruff, mypy, pytest config
