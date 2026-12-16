@@ -36,6 +36,8 @@ class AriaSettings(BaseSettings):
     duckdb_path: Path = Field(default=Path("data/runtime/aria_funds.duckdb"))
     docs_dir: Path = Field(default=Path("data/runtime/docs"))
     checkpoint_db: Path = Field(default=Path("data/runtime/aria_state.sqlite"))
+    qdrant_path: Path = Field(default=Path("data/runtime/qdrant"))
+    rag_store_db: Path = Field(default=Path("data/runtime/aria_rag.sqlite"))
 
     # Provider endpoints / keys (non-ARIA prefixed standard env vars read explicitly if needed)
     ollama_base_url: str = Field(

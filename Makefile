@@ -1,10 +1,13 @@
-.PHONY: setup seed doctor test lint typecheck
+.PHONY: setup seed ingest doctor test lint typecheck
 
 setup:
 	uv sync --extra dev
 
 seed:
 	uv run aria seed
+
+ingest:
+	uv run aria ingest
 
 doctor:
 	uv run aria doctor

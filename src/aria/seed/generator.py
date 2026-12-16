@@ -99,7 +99,7 @@ class _FundSpec:
     asset_class: str
     sub_category: str
     benchmark_name: str
-    expense_ratio_pct: float # in basis points, 3-5 bps for passive, 15-48 bps for factor, 35-135 bps for active
+    expense_ratio_pct: float  # bps: 3-25 passive, 15-48 factor, 35-135 active
     aum_millions: float
     inception_date: date
     domicile: str
@@ -228,7 +228,7 @@ def _seed_duckdb(
     specs: list[_FundSpec],
     rng: random.Random,
 ) -> tuple[int, int, int]:
-    """Seed the DuckDB database with fund data. Returns the number of rows inserted into each table."""
+    """Seed DuckDB with fund data and return row counts per table."""
     duckdb_path.parent.mkdir(parents=True, exist_ok=True)
     if duckdb_path.exists():
         duckdb_path.unlink()

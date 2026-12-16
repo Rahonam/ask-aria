@@ -36,6 +36,31 @@ class RouteDecision(BaseModel):
         default_factory=list,
         description="Explicit fund tickers or IDs mentioned in the query, if any.",
     )
+    needs_structured: bool = Field(
+        default=True,
+        description="True if quantitative metrics, screening, or database tables are needed.",
+    )
+    needs_rag: bool = Field(
+        default=False,
+        description=(
+            "True if qualitative documents (IC meeting notes, emails, one-pagers, macro briefs) "
+            "are needed."
+        ),
+    )
+    structured_query: str | None = Field(
+        default=None,
+        description=(
+            "Focused sub-question containing ONLY the quantitative/database part when "
+            "needs_structured is true (do NOT include document/email/meeting-note parts)."
+        ),
+    )
+    rag_query: str | None = Field(
+        default=None,
+        description=(
+            "Focused sub-question containing ONLY the qualitative document/email/meeting-note "
+            "part when needs_rag is true."
+        ),
+    )
     rationale: str = Field(description="Short rationale for the selected route.")
 
 
@@ -49,6 +74,10 @@ class AriaState(TypedDict, total=False):
     clarification_question: str | None
     route: Literal["general_qa", "specific_funds"] | None
     target_tickers: list[str]
+    needs_structured: bool
+    needs_rag: bool
+    structured_query: str | None
+    rag_query: str | None
     selected_source: str
     hitl_confirm_sql: bool
     proposed_sql: str | None
@@ -58,6 +87,7 @@ class AriaState(TypedDict, total=False):
     sql_approved: bool | None
     sql_decline_reason: str | None
     structured_result: dict[str, Any] | None
+    rag_result: dict[str, Any] | None
     final_answer: str | None
     model_overrides: dict[str, str]
     trace_events: Annotated[list[dict[str, Any]], operator.add]

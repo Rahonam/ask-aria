@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import uuid
-from typing import Any, Literal
+from pathlib import Path
+from typing import Annotated, Any, Literal
 
 import duckdb
 import typer
@@ -14,11 +15,13 @@ from langchain_core.tools import tool
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.syntax import Syntax
 from rich.table import Table
 
 from aria.connectors.structured import StructuredConnectorRegistry
+from aria.connectors.unstructured import HybridDocumentStore
 from aria.core.config import get_settings
 from aria.core.models import AgentRole, ModelFactory
 from aria.graphs import build_aria_graph
@@ -209,6 +212,91 @@ def sources() -> None:
 
 
 @app.command()
+def ingest(
+    path: Annotated[
+        Path | None,
+        typer.Argument(
+            help="File or directory to ingest (defaults to configured docs_dir).",
+        ),
+    ] = None,
+    ticker: str | None = typer.Option(None, "--ticker", help="Optional fund ticker metadata tag."),
+    fund_id: str | None = typer.Option(None, "--fund-id", help="Optional fund ID tag (ARIA-XXXX)."),
+    doc_type: str | None = typer.Option(
+        None,
+        "--doc-type",
+        help="Optional doc type tag (one_pager, meeting_notes, email, macro_brief).",
+    ),
+) -> None:
+    """Ingest PDF, DOCX, Markdown, TXT, and EML documents into the hybrid RAG store."""
+    settings = get_settings()
+    target = path or settings.docs_dir
+    override = {
+        k: v
+        for k, v in {
+            "ticker": ticker.upper() if ticker else None,
+            "fund_id": fund_id.upper() if fund_id else None,
+            "doc_type": doc_type.lower() if doc_type else None,
+        }.items()
+        if v is not None
+    }
+    store = HybridDocumentStore.from_settings(settings)
+    try:
+        console.print(f"[bold cyan]Ingesting documents from[/bold cyan] {target}...")
+        summary = store.ingest_path(target, metadata_override=override or None)
+        totals = store.stats()
+    finally:
+        store.close()
+
+    table = Table(title="Document Ingestion Summary")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Count", style="green")
+    table.add_row("Files Scanned", str(summary.files_scanned))
+    table.add_row("Files Indexed", str(summary.files_indexed))
+    table.add_row("Files Skipped (Unchanged)", str(summary.files_skipped_unchanged))
+    table.add_row("New Parent Chunks", str(summary.parent_chunks))
+    table.add_row("New Child Chunks", str(summary.child_chunks))
+    table.add_row("Total Indexed Documents", str(totals["documents"]))
+    table.add_row("Total Parent Sections", str(totals["parent_chunks"]))
+    console.print(table)
+
+
+@app.command("docs-search")
+def docs_search(
+    query: str = typer.Argument(..., help="Search query for unstructured research documents."),
+    top_k: int = typer.Option(4, "--top-k", "-k", help="Number of parent passages to return."),
+    ticker: str | None = typer.Option(None, "--ticker", help="Filter by fund ticker."),
+    doc_type: str | None = typer.Option(None, "--doc-type", help="Filter by document type."),
+) -> None:
+    """Run hybrid vector + BM25 search over ingested research documents."""
+    settings = get_settings()
+    store = HybridDocumentStore.from_settings(settings)
+    try:
+        passages = store.search(
+            query,
+            top_k=top_k,
+            ticker=ticker,
+            doc_type=doc_type,
+        )
+    finally:
+        store.close()
+
+    if not passages:
+        console.print("[yellow]No matching document passages found.[/yellow]")
+        return
+
+    for idx, passage in enumerate(passages, start=1):
+        via = "+".join(passage.matched_via)
+        console.print(
+            Panel(
+                passage.text,
+                title=f"#{idx} {passage.format_citation()} (score={passage.score}, via={via})",
+                subtitle=f"type={passage.doc_type} | ticker={passage.ticker or 'N/A'}",
+                border_style="magenta",
+            )
+        )
+
+
+@app.command()
 def ask(
     query: str = typer.Argument(..., help="Natural-language investment research question."),
     thread_id: str | None = typer.Option(
@@ -247,71 +335,76 @@ def ask(
         settings.model_preset = preset
     factory = ModelFactory(settings)
     registry = StructuredConnectorRegistry.from_settings(settings)
+    doc_store = HybridDocumentStore.from_settings(settings)
     checkpointer = create_checkpointer(settings.checkpoint_db)
-    graph = build_aria_graph(
-        model_factory=factory,
-        registry=registry,
-        checkpointer=checkpointer,
-    )
+    try:
+        graph = build_aria_graph(
+            model_factory=factory,
+            registry=registry,
+            doc_store=doc_store,
+            checkpointer=checkpointer,
+        )
 
-    tid = thread_id or str(uuid.uuid4())
-    config: RunnableConfig = {"configurable": {"thread_id": tid}}
-    next_input: Any = {
-        "messages": [HumanMessage(content=query)],
-        "user_query": query,
-        "selected_source": source or registry.default_source,
-        "hitl_confirm_sql": confirm_sql,
-        "clarification_resolved": False,
-    }
+        tid = thread_id or str(uuid.uuid4())
+        config: RunnableConfig = {"configurable": {"thread_id": tid}}
+        next_input: Any = {
+            "messages": [HumanMessage(content=query)],
+            "user_query": query,
+            "selected_source": source or registry.default_source,
+            "hitl_confirm_sql": confirm_sql,
+            "clarification_resolved": False,
+        }
 
-    while True:
-        interrupt_payload: Any = None
-        for update in graph.stream(next_input, config=config, stream_mode="updates"):
-            if "__interrupt__" in update and update["__interrupt__"]:
-                interrupt_payload = update["__interrupt__"][0]
-                continue
-            for node_name in update:
-                console.print(f"[dim]• completed node:[/dim] [cyan]{node_name}[/cyan]")
+        while True:
+            interrupt_payload: Any = None
+            for update in graph.stream(next_input, config=config, stream_mode="updates"):
+                if "__interrupt__" in update and update["__interrupt__"]:
+                    interrupt_payload = update["__interrupt__"][0]
+                    continue
+                for node_name in update:
+                    console.print(f"[dim]• completed node:[/dim] [cyan]{node_name}[/cyan]")
 
-        if interrupt_payload is None:
-            break
+            if interrupt_payload is None:
+                break
 
-        value = getattr(interrupt_payload, "value", interrupt_payload)
-        kind = value.get("type") if isinstance(value, dict) else None
+            value = getattr(interrupt_payload, "value", interrupt_payload)
+            kind = value.get("type") if isinstance(value, dict) else None
 
-        if kind == "clarification_needed":
-            console.print(
-                Panel(
-                    str(value.get("question", "Please clarify your request.")),
-                    title="Clarification Needed",
-                    border_style="yellow",
+            if kind == "clarification_needed":
+                console.print(
+                    Panel(
+                        str(value.get("question", "Please clarify your request.")),
+                        title="Clarification Needed",
+                        border_style="yellow",
+                    )
                 )
-            )
-            answer = typer.prompt("Your clarification")
-            next_input = Command(resume=answer)
-        elif kind == "toolcall_userconfirm":
-            console.print(
-                Panel(
-                    Syntax(str(value.get("sql", "")), "sql", theme="monokai", word_wrap=True),
-                    title=f"Confirm SQL ({value.get('source_name', '')})",
-                    subtitle=str(value.get("explanation", "")),
-                    border_style="cyan",
+                answer = typer.prompt("Your clarification")
+                next_input = Command(resume=answer)
+            elif kind == "toolcall_userconfirm":
+                console.print(
+                    Panel(
+                        Syntax(str(value.get("sql", "")), "sql", theme="monokai", word_wrap=True),
+                        title=f"Confirm SQL ({value.get('source_name', '')})",
+                        subtitle=str(value.get("explanation", "")),
+                        border_style="cyan",
+                    )
                 )
-            )
-            choice = typer.prompt("Execute this SQL? [y/n/edit]", default="y").strip().lower()
-            if choice in {"e", "edit"}:
-                edited = typer.prompt("Enter edited SQL")
-                next_input = Command(resume={"approved": True, "edited_sql": edited})
-            elif choice in {"y", "yes"}:
-                next_input = Command(resume={"approved": True})
+                choice = typer.prompt("Execute this SQL? [y/n/edit]", default="y").strip().lower()
+                if choice in {"e", "edit"}:
+                    edited = typer.prompt("Enter edited SQL")
+                    next_input = Command(resume={"approved": True, "edited_sql": edited})
+                elif choice in {"y", "yes"}:
+                    next_input = Command(resume={"approved": True})
+                else:
+                    next_input = Command(resume={"approved": False, "reason": "Declined via CLI."})
             else:
-                next_input = Command(resume={"approved": False, "reason": "Declined via CLI."})
-        else:
-            reply = typer.prompt(f"Input required ({value})")
-            next_input = Command(resume=reply)
+                reply = typer.prompt(f"Input required ({value})")
+                next_input = Command(resume=reply)
 
-    snapshot = graph.get_state(config)
-    result: dict[str, Any] = dict(snapshot.values)
+        snapshot = graph.get_state(config)
+        result: dict[str, Any] = dict(snapshot.values)
+    finally:
+        doc_store.close()
 
     structured = result.get("structured_result") or {}
     if show_sql and structured.get("sql"):
@@ -323,6 +416,22 @@ def ask(
                     f"{structured.get('row_count', 0)} row(s))"
                 ),
                 border_style="blue",
+            )
+        )
+
+    rag = result.get("rag_result") or {}
+    citations = rag.get("citations") or []
+    if citations:
+        cite_lines = [
+            f"• {escape(str(c['citation_tag']))} "
+            f"({c['doc_type']}, score={c['score']}): {escape(str(c['excerpt']))}"
+            for c in citations
+        ]
+        console.print(
+            Panel(
+                "\n".join(cite_lines),
+                title=f"Retrieved Documents ({len(citations)} passage(s))",
+                border_style="magenta",
             )
         )
 
