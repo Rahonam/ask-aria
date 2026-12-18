@@ -53,9 +53,10 @@ Rules:
 1. Write ONLY a single read-only SELECT (or WITH ... SELECT) query in the specified SQL dialect.
 2. NEVER write INSERT, UPDATE, DELETE, DROP, ALTER, CREATE, or multiple statements.
 3. Use ONLY exact table and column names present in the provided schema.
-4. Use case-insensitive matching (ILIKE or LOWER(...)) for fund names, categories, or text filters.
-5. Always include an explicit LIMIT (<= 50) unless computing a single-row aggregate.
-6. Prefer summary metrics on `funds` when available; join `fund_performance_history`,
+4. NEVER fabricate synthetic rows using literal SELECTs without a FROM table or VALUES (...).
+5. Use case-insensitive matching (ILIKE or LOWER(...)) for fund names, categories, or text filters.
+6. Always include an explicit LIMIT (<= 50) unless computing a single-row aggregate.
+7. Prefer summary metrics on `funds` when available; join `fund_performance_history`,
    `fund_holdings_exposure`, or `fund_status_history` only when time-series, sector/region,
    or status transition details are required."""
 

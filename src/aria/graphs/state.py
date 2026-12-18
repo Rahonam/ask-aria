@@ -26,19 +26,31 @@ class ClarificationDecision(BaseModel):
 class RouteDecision(BaseModel):
     """Top-level planner routing decision."""
 
+    rationale: str = Field(
+        description="One concise sentence (max 20 words) explaining which agent(s) are needed."
+    )
     route: Literal["general_qa", "specific_funds"] = Field(
         description=(
-            "'general_qa' for broad fund screening, rankings, or universe metadata; "
+            "'general_qa' for broad screening, counts, or macro/API questions; "
             "'specific_funds' for deep analysis of named funds/tickers."
         )
+    )
+    primary_agent: Literal["structured", "rag", "analytics"] = Field(
+        default="structured",
+        description=(
+            "Primary agent: 'structured' (local SQL DB), 'rag' (notes/emails/PDFs), "
+            "or 'analytics' (quant metrics, charts, or External API tools)."
+        ),
     )
     target_tickers: list[str] = Field(
         default_factory=list,
         description="Explicit fund tickers or IDs mentioned in the query, if any.",
     )
     needs_structured: bool = Field(
-        default=True,
-        description="True if quantitative metrics, screening, or database tables are needed.",
+        default=False,
+        description=(
+            "True ONLY if local SQL tables (funds, performance, holdings) can answer the query."
+        ),
     )
     needs_rag: bool = Field(
         default=False,
@@ -47,21 +59,28 @@ class RouteDecision(BaseModel):
             "are needed."
         ),
     )
+    needs_analytics: bool = Field(
+        default=False,
+        description=(
+            "True if quantitative risk modeling, charting/plotting, Python calculation, "
+            "or ANY Matching External API Tool is needed."
+        ),
+    )
     structured_query: str | None = Field(
         default=None,
-        description=(
-            "Focused sub-question containing ONLY the quantitative/database part when "
-            "needs_structured is true (do NOT include document/email/meeting-note parts)."
-        ),
+        description="Focused SQL sub-question when needs_structured is true, else null.",
     )
     rag_query: str | None = Field(
         default=None,
+        description="Focused document-search sub-question when needs_rag is true, else null.",
+    )
+    analytics_query: str | None = Field(
+        default=None,
         description=(
-            "Focused sub-question containing ONLY the qualitative document/email/meeting-note "
-            "part when needs_rag is true."
+            "Focused quant/charting/External-API sub-question when needs_analytics is true, "
+            "else null."
         ),
     )
-    rationale: str = Field(description="Short rationale for the selected route.")
 
 
 class AriaState(TypedDict, total=False):
@@ -76,8 +95,10 @@ class AriaState(TypedDict, total=False):
     target_tickers: list[str]
     needs_structured: bool
     needs_rag: bool
+    needs_analytics: bool
     structured_query: str | None
     rag_query: str | None
+    analytics_query: str | None
     selected_source: str
     hitl_confirm_sql: bool
     proposed_sql: str | None
@@ -86,8 +107,11 @@ class AriaState(TypedDict, total=False):
     sql_attempts: int
     sql_approved: bool | None
     sql_decline_reason: str | None
+    sql_error: str | None
     structured_result: dict[str, Any] | None
     rag_result: dict[str, Any] | None
+    analytics_result: dict[str, Any] | None
+    artifacts: list[dict[str, Any]]
     final_answer: str | None
     model_overrides: dict[str, str]
     trace_events: Annotated[list[dict[str, Any]], operator.add]
