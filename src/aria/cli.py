@@ -20,6 +20,7 @@ from rich.panel import Panel
 from rich.syntax import Syntax
 from rich.table import Table
 
+from aria.connectors.apis import APIConnectorRegistry
 from aria.connectors.structured import StructuredConnectorRegistry
 from aria.connectors.unstructured import HybridDocumentStore
 from aria.core.config import get_settings
@@ -297,6 +298,56 @@ def docs_search(
 
 
 @app.command()
+def apis(
+    filter_text: Annotated[
+        str | None,
+        typer.Option("--filter", "-f", help="Filter endpoints by path, tool name, or summary."),
+    ] = None,
+    limit: Annotated[
+        int,
+        typer.Option("--limit", "-n", help="Maximum number of endpoints to display."),
+    ] = 25,
+) -> None:
+    """List registered custom OpenAPI specs and exposed LangChain tools."""
+    settings = get_settings()
+    registry = APIConnectorRegistry.from_settings(settings)
+    endpoints = registry.list_endpoints()
+    if filter_text:
+        needle = filter_text.strip().lower()
+        endpoints = [
+            ep
+            for ep in endpoints
+            if needle in ep.path.lower()
+            or needle in ep.tool_name.lower()
+            or needle in ep.summary.lower()
+        ]
+    if not endpoints:
+        console.print(
+            "[yellow]No matching OpenAPI endpoints found.[/yellow] "
+            "Check `apis.specs` in configs/datasources.yaml."
+        )
+        return
+
+    total = len(endpoints)
+    shown = endpoints[:limit]
+    table = Table(title=f"Registered OpenAPI Endpoints (showing {len(shown)} of {total})")
+    table.add_column("API", style="cyan")
+    table.add_column("Tool Name", style="green")
+    table.add_column("Method")
+    table.add_column("Path")
+    table.add_column("Parameters")
+    for ep in shown:
+        table.add_row(
+            ep.api_name,
+            ep.tool_name,
+            ep.method,
+            ep.path,
+            ", ".join(ep.parameters) or "-",
+        )
+    console.print(table)
+
+
+@app.command()
 def ask(
     query: str = typer.Argument(..., help="Natural-language investment research question."),
     thread_id: str | None = typer.Option(
@@ -323,6 +374,13 @@ def ask(
         help="Override model preset from configs/models.yaml.",
     ),
     show_sql: bool = typer.Option(True, "--show-sql/--no-sql", help="Display generated SQL."),
+    save_chart: Annotated[
+        Path | None,
+        typer.Option(
+            "--save-chart",
+            help="Optional JSON file path to save generated Vega-Lite chart spec(s).",
+        ),
+    ] = None,
     show_trace: bool = typer.Option(
         False,
         "--trace/--no-trace",
@@ -336,12 +394,14 @@ def ask(
     factory = ModelFactory(settings)
     registry = StructuredConnectorRegistry.from_settings(settings)
     doc_store = HybridDocumentStore.from_settings(settings)
+    api_registry = APIConnectorRegistry.from_settings(settings)
     checkpointer = create_checkpointer(settings.checkpoint_db)
     try:
         graph = build_aria_graph(
             model_factory=factory,
             registry=registry,
             doc_store=doc_store,
+            api_registry=api_registry,
             checkpointer=checkpointer,
         )
 
@@ -432,6 +492,35 @@ def ask(
                 "\n".join(cite_lines),
                 title=f"Retrieved Documents ({len(citations)} passage(s))",
                 border_style="magenta",
+            )
+        )
+
+    analytics = result.get("analytics_result") or {}
+    artifacts = result.get("artifacts") or []
+    if analytics or artifacts:
+        tools_used = ", ".join(analytics.get("tools_used") or []) or "none"
+        chart_titles = [
+            str(a.get("spec", {}).get("title", "Chart"))
+            for a in artifacts
+            if a.get("type") == "vegalite_chart"
+        ]
+        lines = [f"• Tools invoked: {tools_used}"]
+        if chart_titles:
+            lines.append(f"• Charts generated ({len(chart_titles)}): {', '.join(chart_titles)}")
+        if save_chart and artifacts:
+            save_chart.parent.mkdir(parents=True, exist_ok=True)
+            payload_to_save = (
+                artifacts[0]["spec"]
+                if len(artifacts) == 1
+                else [a["spec"] for a in artifacts]
+            )
+            save_chart.write_text(json.dumps(payload_to_save, indent=2), encoding="utf-8")
+            lines.append(f"• Saved chart spec(s) to: {save_chart}")
+        console.print(
+            Panel(
+                "\n".join(lines),
+                title="Analytics & Visualization",
+                border_style="cyan",
             )
         )
 

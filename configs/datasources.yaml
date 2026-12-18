@@ -16,6 +16,16 @@ unstructured:
     path: data/runtime/qdrant
     collection: aria_documents
 
+apis:
+  # Register OpenAPI 3.x JSON/YAML specs to expose read-only endpoints as LangChain tools.
+  specs:
+    - name: Financial Datasets API
+      spec_path: configs/apis/financial_datasets_openapi.json
+      base_url: https://api.financialdatasets.ai/
+      auth_env_var: FINANCIAL_DATASETS_API_KEY
+      auth_header: X-API-KEY
+      auth_prefix: ""
+
 hitl:
   # Options: off | high_risk | always
   toolcall_userconfirm: off

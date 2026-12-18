@@ -126,19 +126,29 @@ uv run aria doctor --skip-llm   # Storage + Ollama check without running an LLM 
 uv run aria models
 uv run aria models --preset local-specialized
 
-# 3. Inspect structured database schemas and row counts
+# 3. Inspect structured database schemas and registered OpenAPI tools
 uv run aria sources
+uv run aria apis
+uv run aria apis --filter macro
+uv run aria apis --filter index-funds
 
 # 4. Verify hybrid vector + BM25 document retrieval and metadata filtering
 uv run aria docs-search "semiconductor concentration liquidity" --ticker AGTG
 uv run aria docs-search "institutional fee rebate" --doc-type email --top-k 3
 
-# 5. Verify end-to-end LangGraph flows (Structured SQL, Unstructured RAG, Dual, and HITL)
+# 5. Verify end-to-end LangGraph flows (Structured SQL, Unstructured RAG, Analytics, and HITL)
 uv run aria ask "List the top 5 Equity funds by 3-year Sharpe ratio with expense ratio under 0.5%" --trace
 uv run aria ask "What concerns did the IC raise about AGTG in Q3 meeting notes?" --trace
+uv run aria ask "Compare AGTG and AUSV over 24 months on Sortino, alpha, and max drawdown, and plot drawdown" --save-chart data/runtime/drawdown.json --trace
 uv run aria ask "Show AGTG's 3-year Sharpe ratio and summarize recent IC meeting notes and emails for AGTG" --trace
 uv run aria ask "How is the fund doing?"                          # Triggers clarification interrupt()
 uv run aria ask "Show sector exposure for AGTG" --confirm-sql     # Triggers SQL HITL confirmation
+
+# 6. Verify custom OpenAPI tools (Financial Datasets API; requires FINANCIAL_DATASETS_API_KEY in .env)
+uv run aria ask "What is the latest US Treasury yield curve snapshot?" --trace
+uv run aria ask "Get the current central bank interest rates snapshot for FED" --trace
+uv run aria ask "Fetch ETF and index-fund holdings for SPY and summarize top exposures" --trace
+uv run aria ask "Get company facts and financial metrics snapshot for NVDA" --trace
 ```
 
 ---
@@ -160,7 +170,7 @@ ARIA_RAG_MODEL=ollama/qwen3.5:4b-mlx
 ```
 
 ### Data Sources & Governance
-Structured sources, document directories, vector store settings, and HITL thresholds are configured in [configs/datasources.yaml](configs/datasources.yaml).
+Structured sources, document directories, vector store settings, custom OpenAPI specs (`apis.specs`), and HITL thresholds are configured in [configs/datasources.yaml](configs/datasources.yaml).
 
 ---
 
@@ -180,15 +190,17 @@ ask-aria/
 │   ├── models.yaml          # Model presets & per-agent defaults
 │   └── datasources.yaml     # Data source & HITL configuration
 ├── src/aria/
-│   ├── agents/              # Structured NL2SQL & Unstructured Hybrid RAG agents
+│   ├── agents/              # Structured NL2SQL, Hybrid RAG, and ReAct Analytics agents
+│   ├── analytics/           # Quant finance engine, Vega-Lite chart builders, Python sandbox
 │   ├── connectors/
+│   │   ├── apis/            # OpenAPI 3.x spec loader -> LangChain StructuredTools
 │   │   ├── structured/      # DuckDB, SQLite, CSV/Parquet connectors & sqlglot guardrails
 │   │   └── unstructured/    # PDF/DOCX/MD/TXT/EML parsers, parent-child chunker, Qdrant+BM25 store
 │   ├── core/                # Settings, per-agent ModelFactory & structured-output helpers
 │   ├── graphs/              # Typed AriaState & LangGraph orchestrator
 │   ├── memory/              # SQLite / in-memory LangGraph checkpointers
 │   ├── seed/                # Deterministic DuckDB & document generator
-│   └── cli.py               # Typer CLI (seed, ingest, docs-search, models, doctor, sources, ask)
+│   └── cli.py               # Typer CLI (seed, ingest, docs-search, apis, models, doctor, sources, ask)
 ├── tests/                   # Unit & integration test suite
 ├── Makefile                 # Developer workflow targets
 └── pyproject.toml           # Project metadata, ruff, mypy, pytest config

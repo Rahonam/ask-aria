@@ -54,6 +54,8 @@ def test_sql_guardrails_allow_and_normalize_selects() -> None:
         "ALTER TABLE funds ADD COLUMN x INT",
         "SELECT * FROM funds; DROP TABLE funds",
         "SELECT * FROM read_csv_auto('/etc/passwd')",
+        "SELECT 5.25 AS rate_pct",
+        "SELECT entity, rate FROM (VALUES ('FED', 5.25)) AS t(entity, rate)",
     ],
 )
 def test_sql_guardrails_reject_unsafe_queries(bad_sql: str) -> None:

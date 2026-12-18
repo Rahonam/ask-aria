@@ -13,6 +13,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 from pydantic import Field
 
+from aria.connectors.apis import APIConnectorRegistry
 from aria.connectors.structured import DuckDBSource, StructuredConnectorRegistry
 from aria.core.config import AriaSettings
 from aria.core.models import AgentRole, ModelFactory, ModelSpec
@@ -119,6 +120,7 @@ def test_orchestrator_happy_path_and_sql_self_correction(tmp_path: Path) -> None
     graph = build_aria_graph(
         model_factory=factory,
         registry=registry,
+        api_registry=APIConnectorRegistry(),
         checkpointer=create_checkpointer(None),
     )
 
@@ -173,6 +175,7 @@ def test_orchestrator_clarification_interrupt_and_resume(tmp_path: Path) -> None
     graph = build_aria_graph(
         model_factory=factory,
         registry=registry,
+        api_registry=APIConnectorRegistry(),
         checkpointer=create_checkpointer(tmp_path / "ckpt.sqlite"),
     )
 
@@ -213,6 +216,7 @@ def test_orchestrator_hitl_sql_confirm_approve_edit_and_decline(tmp_path: Path) 
     graph1 = build_aria_graph(
         model_factory=_FakeModelFactory({"supervisor": sup1, "structured": str1}),
         registry=registry,
+        api_registry=APIConnectorRegistry(),
         checkpointer=create_checkpointer(None),
     )
     cfg1: RunnableConfig = {"configurable": {"thread_id": "t-edit"}}
@@ -249,6 +253,7 @@ def test_orchestrator_hitl_sql_confirm_approve_edit_and_decline(tmp_path: Path) 
     graph2 = build_aria_graph(
         model_factory=_FakeModelFactory({"supervisor": sup2, "structured": str2}),
         registry=registry,
+        api_registry=APIConnectorRegistry(),
         checkpointer=create_checkpointer(None),
     )
     cfg2: RunnableConfig = {"configurable": {"thread_id": "t-decline"}}

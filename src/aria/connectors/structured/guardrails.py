@@ -30,6 +30,7 @@ _FORBIDDEN_NODE_TYPES: tuple[type[exp.Expression], ...] = tuple(
         getattr(exp, "Rollback", None),
         getattr(exp, "Set", None),
         getattr(exp, "Use", None),
+        getattr(exp, "Values", None),
         getattr(exp, "Grant", None),
         getattr(exp, "Revoke", None),
     )
@@ -119,6 +120,11 @@ def validate_and_normalize_sql(
                 raise SQLValidationError(
                     f"Forbidden SQL function detected: {func_name}"
                 )
+
+    if stmt.find(exp.Table) is None:
+        raise SQLValidationError(
+            "SQL query must reference at least one real table (literal/VALUES queries are blocked)."
+        )
 
     limit_node = stmt.args.get("limit")
     should_set_limit = False

@@ -17,6 +17,7 @@ from langchain_core.runnables import RunnableConfig
 from pydantic import Field
 
 from aria.agents.rag_agent import run_unstructured_rag_agent
+from aria.connectors.apis import APIConnectorRegistry
 from aria.connectors.structured import DuckDBSource, StructuredConnectorRegistry
 from aria.connectors.unstructured import (
     EmbeddingBackend,
@@ -310,6 +311,7 @@ def test_orchestrator_rag_only_and_dual_structured_plus_rag(tmp_path: Path) -> N
             model_factory=_FakeModelFactory({"supervisor": sup_rag_only, "rag": rag_llm_1}),
             registry=reg,
             doc_store=store,
+            api_registry=APIConnectorRegistry(),
             checkpointer=create_checkpointer(None),
         )
         res1 = g1.invoke(
@@ -375,6 +377,7 @@ def test_orchestrator_rag_only_and_dual_structured_plus_rag(tmp_path: Path) -> N
             ),
             registry=reg,
             doc_store=store,
+            api_registry=APIConnectorRegistry(),
             checkpointer=create_checkpointer(None),
         )
         res2 = g2.invoke(
