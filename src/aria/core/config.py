@@ -36,6 +36,7 @@ class AriaSettings(BaseSettings):
     duckdb_path: Path = Field(default=Path("data/runtime/aria_funds.duckdb"))
     docs_dir: Path = Field(default=Path("data/runtime/docs"))
     checkpoint_db: Path = Field(default=Path("data/runtime/aria_state.sqlite"))
+    memory_db: Path = Field(default=Path("data/runtime/aria_memory.sqlite"))
     qdrant_path: Path = Field(default=Path("data/runtime/qdrant"))
     rag_store_db: Path = Field(default=Path("data/runtime/aria_rag.sqlite"))
 

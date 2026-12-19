@@ -1,29 +1,32 @@
-"""Core LangGraph orchestrator for Ask ARIA."""
+"""Top-level LangGraph orchestrator composing general_qa_flow and specific_funds_flow."""
 
 from __future__ import annotations
 
 from typing import Any, Literal
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.store.base import BaseStore
 from langgraph.types import interrupt
 
-from aria.agents.analytics_agent import run_analytics_agent, select_relevant_api_tools
-from aria.agents.rag_agent import run_unstructured_rag_agent
-from aria.agents.structured_agent import (
-    confirm_sql_with_user,
-    execute_structured_sql,
-    prepare_structured_sql,
-)
+from aria.agents.analytics_agent import select_relevant_api_tools
+from aria.agents.reflection import summarize_and_persist_turn
 from aria.connectors.apis import APIConnectorRegistry
-from aria.connectors.structured import SQLValidationError, StructuredConnectorRegistry
+from aria.connectors.structured import StructuredConnectorRegistry
 from aria.connectors.unstructured.store import HybridDocumentStore
 from aria.core.llm_utils import invoke_structured_with_fallback
-from aria.core.models import AgentRole, ModelFactory
+from aria.core.models import ModelFactory
 from aria.graphs.state import AriaState, ClarificationDecision, RouteDecision
+from aria.graphs.subgraphs import (
+    _SubgraphRuntime,
+    build_general_qa_subgraph,
+    build_specific_funds_subgraph,
+    latest_user_query,
+)
 from aria.memory.checkpointer import create_checkpointer
+from aria.memory.store import AriaMemoryManager, create_memory_store
 
 _INTENT_SYSTEM_PROMPT = """You evaluate whether an investment analyst's query has enough context
 to search or analyze funds, databases, quantitative models, or research documents.
@@ -37,29 +40,20 @@ Mark needs_clarification = true ONLY when the query is genuinely underspecified
 (e.g. "How is the fund doing?", "Compare those two", "Check performance") with no
 identifiable fund, category, topic, or criteria."""
 
-_PLANNING_SYSTEM_PROMPT = """Route the analyst query to the right workflow (`route`) and agent(s).
-1. `route` (scope only—independent of which agent executes):
-   - 'general_qa': broad fund screening, rankings, counts, macro/market/API lookups.
-   - 'specific_funds': deep analysis of one or more named funds/tickers.
-2. Agent selection (pick the right `primary_agent` and boolean flags):
-   - `analytics` (`needs_analytics = true`): quant risk modeling (Sortino, alpha, beta, tracking
-     error, IR), charts/plots, Python modeling, OR ANY query answered by Matching External API
-     Tools (e.g. central bank interest rates, yield curve, inflation, GDP, stock prices, company
-     facts, financial metrics, ETF holdings). Do NOT set `needs_structured = true` for these.
-   - `structured` (`needs_structured = true`): ONLY queries answerable by the Local SQL Tables
-     (`funds`, `fund_performance_history`, `fund_holdings_exposure`, `fund_status_history`).
-   - `rag` (`needs_rag = true`): IC meeting notes, manager emails, one-pagers, macro briefs.
+_PLANNING_SYSTEM_PROMPT = """Route the analyst query to the right subgraph (`route`) and agent(s).
+1. `route` (always pick 'specific_funds' if ANY fund ticker like AGTG/AUSV or ARIA-XXXX appears):
+   - 'specific_funds': queries naming specific fund ticker(s) or ARIA-XXXX IDs.
+   - 'general_qa': broad fund screening, counts, rankings, or macro/API lookups without tickers.
+2. Agent selection (`needs_structured`, `needs_rag`, `needs_analytics` — set multiple if needed):
+   - `needs_structured = true`: SQL lookups/rankings on Local SQL Tables (`funds` has `sharpe_3y`,
+     `return_1y_pct`, `return_3y_ann_pct`, `expense_ratio_pct`, `aum_millions`, `status`).
+   - `needs_rag = true`: qualitative documents (IC meeting notes, manager emails, one-pagers,
+     research memos, macro briefs). ALWAYS set `needs_rag = true` when notes/emails/docs are asked.
+   - `needs_analytics = true`: ONLY when the query asks for Sortino/Calmar/alpha/beta/tracking
+     error/IR, charts/plots, Python modeling, OR when a Matching External API Tool applies.
+   - Sub-queries (`structured_query`, `rag_query`, `analytics_query`) must be plain English,
+     NEVER raw SQL. Leave unused sub-queries as null.
    - Keep `rationale` to one short sentence (<= 20 words)."""
-
-
-def _latest_user_query(state: AriaState) -> str:
-    explicit = state.get("user_query")
-    if explicit:
-        return explicit
-    for msg in reversed(state.get("messages", [])):
-        if isinstance(msg, HumanMessage):
-            return msg.content if isinstance(msg.content, str) else str(msg.content)
-    return ""
 
 
 def build_aria_graph(
@@ -69,12 +63,27 @@ def build_aria_graph(
     doc_store: HybridDocumentStore | None = None,
     api_registry: APIConnectorRegistry | None = None,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
+    store: BaseStore | None = None,
+    enable_reflection: bool = True,
+    enable_summarization: bool = True,
 ) -> CompiledStateGraph[AriaState, Any, AriaState, AriaState]:
-    """Compile the Ask ARIA LangGraph orchestrator."""
+    """Compile the Ask ARIA LangGraph orchestrator with subgraphs, memory, and reflection."""
     factory = model_factory or ModelFactory()
     connectors = registry or StructuredConnectorRegistry.from_settings(factory.settings)
     apis = api_registry or APIConnectorRegistry.from_settings(factory.settings)
     saver = checkpointer if checkpointer is not None else create_checkpointer(None)
+    mem_store = store if store is not None else create_memory_store(None)
+    memory_manager = AriaMemoryManager(mem_store)
+
+    try:
+        ds_cfg = factory.settings.load_datasources_yaml()
+        hitl_cfg = ds_cfg.get("hitl", {}) if isinstance(ds_cfg, dict) else {}
+    except FileNotFoundError:
+        hitl_cfg = {}
+
+    default_max_retries = int(hitl_cfg.get("max_reflection_retries", 2))
+    default_threshold = float(hitl_cfg.get("escalation_score_threshold", 0.7))
+
     lazy_doc_store: HybridDocumentStore | None = doc_store
 
     def _get_doc_store() -> HybridDocumentStore:
@@ -83,12 +92,22 @@ def build_aria_graph(
             lazy_doc_store = HybridDocumentStore.from_settings(factory.settings)
         return lazy_doc_store
 
-    def _model_for(role: AgentRole, state: AriaState) -> Any:
-        overrides = state.get("model_overrides") or {}
-        return factory.get_chat_model(role, override=overrides.get(role))
+    rt = _SubgraphRuntime(
+        factory=factory,
+        connectors=connectors,
+        get_doc_store=_get_doc_store,
+        apis=apis,
+        memory_manager=memory_manager,
+        default_enable_reflection=enable_reflection,
+        default_max_retries=default_max_retries,
+        default_score_threshold=default_threshold,
+    )
+
+    general_qa_subgraph = build_general_qa_subgraph(rt)
+    specific_funds_subgraph = build_specific_funds_subgraph(rt)
 
     def intent_check(state: AriaState) -> dict[str, Any]:
-        query = _latest_user_query(state)
+        query = latest_user_query(state)
         if state.get("clarification_resolved"):
             return {
                 "user_query": query,
@@ -96,7 +115,7 @@ def build_aria_graph(
                 "trace_events": [{"node": "intent_check", "status": "resolved"}],
             }
 
-        llm = _model_for("supervisor", state)
+        llm = rt.model_for("supervisor", state)
         decision = invoke_structured_with_fallback(
             llm,
             ClarificationDecision,
@@ -135,7 +154,7 @@ def build_aria_graph(
             }
         )
         reply_text = str(reply).strip()
-        base_query = _latest_user_query(state)
+        base_query = latest_user_query(state)
         combined = f"{base_query}\nClarification: {reply_text}" if base_query else reply_text
         return {
             "user_query": combined,
@@ -151,10 +170,9 @@ def build_aria_graph(
         }
 
     def planning(state: AriaState) -> dict[str, Any]:
-        query = _latest_user_query(state)
-        llm = _model_for("supervisor", state)
+        query = latest_user_query(state)
+        llm = rt.model_for("supervisor", state)
 
-        # Provide live capability context so planner routes external API questions accurately
         table_names = [
             t.name for t in connectors.get(state.get("selected_source")).list_tables()
         ]
@@ -233,269 +251,60 @@ def build_aria_graph(
             ],
         }
 
-    def _route_after_planning(
+    def _route_to_subgraph(
         state: AriaState,
-    ) -> Literal["structured_prepare", "analytics_run", "rag_retrieve"]:
-        if state.get("needs_structured", True):
-            return "structured_prepare"
-        if state.get("needs_analytics"):
-            return "analytics_run"
-        return "rag_retrieve"
+    ) -> Literal["general_qa_flow", "specific_funds_flow"]:
+        if state.get("route") == "specific_funds":
+            return "specific_funds_flow"
+        return "general_qa_flow"
 
-    def structured_prepare(state: AriaState) -> dict[str, Any]:
-        query = state.get("structured_query") or _latest_user_query(state)
-        llm = _model_for("structured", state)
-        try:
-            source_name, schema_context, sql, explanation, attempts = prepare_structured_sql(
-                query=query,
-                llm=llm,
-                registry=connectors,
-                source_name=state.get("selected_source"),
-            )
-        except SQLValidationError as exc:
-            return {
-                "selected_source": state.get("selected_source") or connectors.default_source,
-                "sql_approved": False,
-                "sql_error": str(exc),
-                "trace_events": [
-                    {
-                        "node": "structured_prepare",
-                        "error": str(exc),
-                    }
-                ],
-            }
-        return {
-            "selected_source": source_name,
-            "schema_context": schema_context,
-            "proposed_sql": sql,
-            "proposed_sql_explanation": explanation,
-            "sql_attempts": attempts,
-            "sql_approved": True,
-            "sql_error": None,
-            "trace_events": [
-                {
-                    "node": "structured_prepare",
-                    "source": source_name,
-                    "sql": sql,
-                    "attempts": attempts,
-                }
-            ],
-        }
+    def conversation_summarization(state: AriaState) -> dict[str, Any]:
+        enabled = state.get("enable_summarization")
+        if enabled is None:
+            enabled = enable_summarization
+        if not enabled:
+            return {"trace_events": [{"node": "conversation_summarization", "skipped": True}]}
 
-    def _route_after_prepare(
-        state: AriaState,
-    ) -> Literal[
-        "toolcall_userconfirm",
-        "structured_execute",
-        "analytics_run",
-        "rag_retrieve",
-        "synthesize_response",
-    ]:
-        if state.get("sql_error"):
-            if state.get("needs_analytics"):
-                return "analytics_run"
-            if state.get("needs_rag"):
-                return "rag_retrieve"
-            return "synthesize_response"
-        if state.get("hitl_confirm_sql"):
-            return "toolcall_userconfirm"
-        return "structured_execute"
+        query = latest_user_query(state)
+        final_answer = state.get("final_answer") or ""
+        user_id = state.get("user_id") or "default_analyst"
+        thread_id = state.get("thread_id") or "default"
+        tickers = list(state.get("target_tickers") or [])
+        llm = rt.model_for("supervisor", state)
 
-    def toolcall_userconfirm(state: AriaState) -> dict[str, Any]:
-        source = connectors.get(state.get("selected_source"))
-        sql = state.get("proposed_sql") or ""
-        explanation = state.get("proposed_sql_explanation") or ""
-        approved, final_sql, decline_reason = confirm_sql_with_user(
-            sql=sql,
-            explanation=explanation,
-            source=source,
-        )
-        return {
-            "sql_approved": approved,
-            "proposed_sql": final_sql,
-            "sql_decline_reason": decline_reason or None,
-            "trace_events": [
-                {
-                    "node": "toolcall_userconfirm",
-                    "approved": approved,
-                    "sql": final_sql,
-                }
-            ],
-        }
-
-    def _route_after_confirm(
-        state: AriaState,
-    ) -> Literal["structured_execute", "analytics_run", "rag_retrieve", "synthesize_response"]:
-        if state.get("sql_approved", True):
-            return "structured_execute"
-        if state.get("needs_analytics"):
-            return "analytics_run"
-        if state.get("needs_rag"):
-            return "rag_retrieve"
-        return "synthesize_response"
-
-    def structured_execute(state: AriaState) -> dict[str, Any]:
-        query = state.get("structured_query") or _latest_user_query(state)
-        llm = _model_for("structured", state)
-        output = execute_structured_sql(
+        summary_update = summarize_and_persist_turn(
+            user_id=user_id,
+            thread_id=thread_id,
             query=query,
-            sql=state.get("proposed_sql") or "",
-            explanation=state.get("proposed_sql_explanation") or "",
-            schema_context=state.get("schema_context") or "",
+            final_answer=final_answer,
+            tickers=tickers,
             llm=llm,
-            registry=connectors,
-            source_name=state.get("selected_source"),
-            initial_attempts=state.get("sql_attempts") or 1,
+            memory_manager=memory_manager,
         )
         return {
-            "structured_result": output.model_dump(),
+            "conversation_summary": summary_update.summary,
             "trace_events": [
                 {
-                    "node": "structured_execute",
-                    "row_count": output.row_count,
-                    "sql": output.sql,
-                    "attempts": output.attempts,
+                    "node": "conversation_summarization",
+                    "summary": summary_update.summary,
                 }
             ],
-        }
-
-    def _route_after_structured(
-        state: AriaState,
-    ) -> Literal["analytics_run", "rag_retrieve", "synthesize_response"]:
-        if state.get("needs_analytics"):
-            return "analytics_run"
-        if state.get("needs_rag"):
-            return "rag_retrieve"
-        return "synthesize_response"
-
-    def analytics_run(state: AriaState) -> dict[str, Any]:
-        query = state.get("analytics_query") or _latest_user_query(state)
-        llm = _model_for("analytics", state)
-        output = run_analytics_agent(
-            query=query,
-            llm=llm,
-            registry=connectors,
-            api_registry=apis,
-            source_name=state.get("selected_source"),
-        )
-        artifacts = [
-            {"type": "vegalite_chart", "spec": spec}
-            for spec in output.chart_specs
-        ]
-        return {
-            "analytics_result": output.model_dump(),
-            "artifacts": artifacts,
-            "trace_events": [
-                {
-                    "node": "analytics_run",
-                    "tools_used": output.tools_used,
-                    "charts_generated": len(output.chart_specs),
-                }
-            ],
-        }
-
-    def _route_after_analytics(
-        state: AriaState,
-    ) -> Literal["rag_retrieve", "synthesize_response"]:
-        if state.get("needs_rag"):
-            return "rag_retrieve"
-        return "synthesize_response"
-
-    def rag_retrieve(state: AriaState) -> dict[str, Any]:
-        query = state.get("rag_query") or _latest_user_query(state)
-        llm = _model_for("rag", state)
-        output = run_unstructured_rag_agent(
-            query=query,
-            llm=llm,
-            doc_store=_get_doc_store(),
-            target_tickers=state.get("target_tickers"),
-        )
-        return {
-            "rag_result": output.model_dump(),
-            "trace_events": [
-                {
-                    "node": "rag_retrieve",
-                    "search_query": output.search_query,
-                    "applied_filters": output.applied_filters,
-                    "passages_count": output.passages_count,
-                }
-            ],
-        }
-
-    def synthesize_response(state: AriaState) -> dict[str, Any]:
-        structured = state.get("structured_result")
-        analytics = state.get("analytics_result")
-        rag = state.get("rag_result")
-        sql_approved = state.get("sql_approved", True)
-
-        active_sections: list[tuple[str, str]] = []
-        if structured:
-            active_sections.append(("Structured Data Findings", str(structured.get("summary", ""))))
-        if analytics:
-            active_sections.append(("Quantitative Analytics", str(analytics.get("summary", ""))))
-        if rag:
-            active_sections.append(("Document Research Findings", str(rag.get("summary", ""))))
-
-        if state.get("sql_error") and not active_sections:
-            answer = (
-                "The local SQL database does not contain data matching this request "
-                f"({state['sql_error']})."
-            )
-        elif not sql_approved and not active_sections:
-            reason = state.get("sql_decline_reason") or "Query execution was declined by the user."
-            answer = f"Execution cancelled: {reason}"
-        elif len(active_sections) >= 2:
-            query = _latest_user_query(state)
-            llm = _model_for("supervisor", state)
-            sections_text = "\n\n".join(
-                f"{title}:\n{body}" for title, body in active_sections
-            )
-            msg = llm.invoke(
-                [
-                    SystemMessage(
-                        content=(
-                            "You are Ask ARIA's Research Supervisor. Combine all agent findings "
-                            "into a single clear, well-structured response. Preserve all exact "
-                            "numeric metrics and [source: ...] citations without inventing details."
-                        )
-                    ),
-                    HumanMessage(
-                        content=f"Analyst Question: {query}\n\n{sections_text}"
-                    ),
-                ]
-            )
-            answer = msg.content if isinstance(msg.content, str) else str(msg.content)
-        elif len(active_sections) == 1:
-            answer = active_sections[0][1]
-        else:
-            answer = "No research outputs were produced."
-
-        return {
-            "final_answer": answer,
-            "messages": [AIMessage(content=answer)],
-            "trace_events": [{"node": "synthesize_response"}],
         }
 
     graph: StateGraph[AriaState, Any, AriaState, AriaState] = StateGraph(AriaState)
     graph.add_node("intent_check", intent_check)
     graph.add_node("request_clarification", request_clarification)
     graph.add_node("planning", planning)
-    graph.add_node("structured_prepare", structured_prepare)
-    graph.add_node("toolcall_userconfirm", toolcall_userconfirm)
-    graph.add_node("structured_execute", structured_execute)
-    graph.add_node("analytics_run", analytics_run)
-    graph.add_node("rag_retrieve", rag_retrieve)
-    graph.add_node("synthesize_response", synthesize_response)
+    graph.add_node("general_qa_flow", general_qa_subgraph)
+    graph.add_node("specific_funds_flow", specific_funds_subgraph)
+    graph.add_node("conversation_summarization", conversation_summarization)
 
     graph.add_edge(START, "intent_check")
     graph.add_conditional_edges("intent_check", _route_after_intent)
     graph.add_edge("request_clarification", "planning")
-    graph.add_conditional_edges("planning", _route_after_planning)
-    graph.add_conditional_edges("structured_prepare", _route_after_prepare)
-    graph.add_conditional_edges("toolcall_userconfirm", _route_after_confirm)
-    graph.add_conditional_edges("structured_execute", _route_after_structured)
-    graph.add_conditional_edges("analytics_run", _route_after_analytics)
-    graph.add_edge("rag_retrieve", "synthesize_response")
-    graph.add_edge("synthesize_response", END)
+    graph.add_conditional_edges("planning", _route_to_subgraph)
+    graph.add_edge("general_qa_flow", "conversation_summarization")
+    graph.add_edge("specific_funds_flow", "conversation_summarization")
+    graph.add_edge("conversation_summarization", END)
 
-    return graph.compile(checkpointer=saver)
+    return graph.compile(checkpointer=saver, store=mem_store)

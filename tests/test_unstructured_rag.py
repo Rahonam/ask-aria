@@ -313,6 +313,8 @@ def test_orchestrator_rag_only_and_dual_structured_plus_rag(tmp_path: Path) -> N
             doc_store=store,
             api_registry=APIConnectorRegistry(),
             checkpointer=create_checkpointer(None),
+            enable_reflection=False,
+            enable_summarization=False,
         )
         res1 = g1.invoke(
             {"user_query": "What did the IC note about AGTG in Q3?"},
@@ -379,6 +381,8 @@ def test_orchestrator_rag_only_and_dual_structured_plus_rag(tmp_path: Path) -> N
             doc_store=store,
             api_registry=APIConnectorRegistry(),
             checkpointer=create_checkpointer(None),
+            enable_reflection=False,
+            enable_summarization=False,
         )
         res2 = g2.invoke(
             {"user_query": "Show AGTG Sharpe ratio and summarize Q3 IC meeting concerns."},

@@ -26,10 +26,12 @@ from aria.connectors.unstructured import HybridDocumentStore
 from aria.core.config import get_settings
 from aria.core.models import AgentRole, ModelFactory
 from aria.graphs import build_aria_graph
-from aria.memory import create_checkpointer
+from aria.memory import AriaMemoryManager, SqliteStore, create_checkpointer, create_memory_store
 from aria.seed import seed_all
 
 app = typer.Typer(name="aria", help="Ask ARIA - Multi-agent investment research CLI.")
+memory_app = typer.Typer(name="memory", help="Inspect and manage Ask ARIA long-term memory.")
+app.add_typer(memory_app, name="memory")
 console = Console()
 
 
@@ -347,9 +349,104 @@ def apis(
     console.print(table)
 
 
+@memory_app.command("show")
+def memory_show(
+    user_id: Annotated[
+        str, typer.Option("--user", "-u", help="Analyst user ID.")
+    ] = "default_analyst",
+    query: Annotated[str, typer.Option("--query", "-q", help="Optional recall query.")] = "",
+) -> None:
+    """Display saved analyst preferences, human feedback, and Q&A history."""
+    settings = get_settings()
+    store = create_memory_store(settings.memory_db)
+    try:
+        mgr = AriaMemoryManager(store)
+        ctx = mgr.recall_context(user_id, query, limit=10)
+    finally:
+        if isinstance(store, SqliteStore):
+            store.close()
+
+    console.print(
+        Panel(
+            json.dumps(ctx.preferences, indent=2) if ctx.preferences else "No saved preferences.",
+            title=f"Preferences ({user_id})",
+            border_style="cyan",
+        )
+    )
+    if ctx.feedback_notes:
+        console.print(
+            Panel(
+                "\n".join(f"• {n}" for n in ctx.feedback_notes),
+                title="Human Feedback Memory",
+                border_style="yellow",
+            )
+        )
+    if ctx.historic_qa:
+        lines = [f"• [bold]{h['query']}[/bold]\n  {h['summary']}" for h in ctx.historic_qa]
+        console.print(
+            Panel(
+                "\n".join(lines),
+                title=f"Historic Q&A ({len(ctx.historic_qa)})",
+                border_style="green",
+            )
+        )
+
+
+@memory_app.command("set-pref")
+def memory_set_pref(
+    user_id: Annotated[
+        str, typer.Option("--user", "-u", help="Analyst user ID.")
+    ] = "default_analyst",
+    preferred_format: Annotated[
+        str | None,
+        typer.Option("--format", help="Preferred output style, e.g. concise_bullet_table."),
+    ] = None,
+    preferred_metrics: Annotated[
+        str | None,
+        typer.Option("--metrics", help="Preferred metrics, e.g. 'Sharpe, Sortino, Max Drawdown'."),
+    ] = None,
+) -> None:
+    """Save analyst preferences in long-term BaseStore memory."""
+    settings = get_settings()
+    store = create_memory_store(settings.memory_db)
+    try:
+        mgr = AriaMemoryManager(store)
+        merged = mgr.update_preferences(
+            user_id,
+            {
+                "preferred_format": preferred_format,
+                "preferred_metrics": preferred_metrics,
+            },
+        )
+    finally:
+        if isinstance(store, SqliteStore):
+            store.close()
+    console.print(f"[green]OK[/green] Updated preferences for {user_id}: {merged}")
+
+
+@app.command("graph-diagram")
+def graph_diagram() -> None:
+    """Print the compiled LangGraph Mermaid topology including nested subgraphs."""
+    settings = get_settings()
+    graph = build_aria_graph(
+        model_factory=ModelFactory(settings),
+        registry=StructuredConnectorRegistry.from_settings(settings),
+        api_registry=APIConnectorRegistry.from_settings(settings),
+        checkpointer=create_checkpointer(None),
+        store=create_memory_store(None),
+    )
+    console.print(graph.get_graph(xray=True).draw_mermaid())
+
+
 @app.command()
 def ask(
     query: str = typer.Argument(..., help="Natural-language investment research question."),
+    user_id: str = typer.Option(
+        "default_analyst",
+        "--user",
+        "-u",
+        help="Analyst user ID for long-term memory personalization.",
+    ),
     thread_id: str | None = typer.Option(
         None,
         "--thread",
@@ -366,6 +463,21 @@ def ask(
         False,
         "--confirm-sql",
         help="Pause for human confirmation before executing generated SQL.",
+    ),
+    review_results: bool = typer.Option(
+        False,
+        "--review-results",
+        help="Pause for human review of intermediate tool outputs before synthesis.",
+    ),
+    reflect: bool = typer.Option(
+        True,
+        "--reflect/--no-reflect",
+        help="Run LLM-as-a-judge reflection verification before delivering answer.",
+    ),
+    summarize: bool = typer.Option(
+        True,
+        "--summarize/--no-summarize",
+        help="Summarize turn and save to long-term BaseStore memory.",
     ),
     preset: str | None = typer.Option(
         None,
@@ -396,6 +508,7 @@ def ask(
     doc_store = HybridDocumentStore.from_settings(settings)
     api_registry = APIConnectorRegistry.from_settings(settings)
     checkpointer = create_checkpointer(settings.checkpoint_db)
+    store = create_memory_store(settings.memory_db)
     try:
         graph = build_aria_graph(
             model_factory=factory,
@@ -403,15 +516,23 @@ def ask(
             doc_store=doc_store,
             api_registry=api_registry,
             checkpointer=checkpointer,
+            store=store,
+            enable_reflection=reflect,
+            enable_summarization=summarize,
         )
 
         tid = thread_id or str(uuid.uuid4())
         config: RunnableConfig = {"configurable": {"thread_id": tid}}
         next_input: Any = {
             "messages": [HumanMessage(content=query)],
+            "user_id": user_id,
+            "thread_id": tid,
             "user_query": query,
             "selected_source": source or registry.default_source,
             "hitl_confirm_sql": confirm_sql,
+            "hitl_review_results": review_results,
+            "enable_reflection": reflect,
+            "enable_summarization": summarize,
             "clarification_resolved": False,
         }
 
@@ -457,6 +578,54 @@ def ask(
                     next_input = Command(resume={"approved": True})
                 else:
                     next_input = Command(resume={"approved": False, "reason": "Declined via CLI."})
+            elif kind == "toolresult_userreview":
+                preview_parts = [
+                    f"{k}: {v}"
+                    for k, v in value.items()
+                    if k != "type" and v
+                ]
+                console.print(
+                    Panel(
+                        "\n\n".join(preview_parts) or "Tool execution completed.",
+                        title="Review Intermediate Tool Results",
+                        border_style="yellow",
+                    )
+                )
+                fb = typer.prompt(
+                    "Proceed with these results? [y/feedback]",
+                    default="y",
+                ).strip()
+                if fb.lower() in {"y", "yes", ""}:
+                    next_input = Command(resume={"approved": True})
+                else:
+                    next_input = Command(resume={"approved": True, "feedback": fb})
+            elif kind == "human_review":
+                console.print(
+                    Panel(
+                        f"Score: {value.get('score')}\n"
+                        f"Reason: {value.get('reason')}\n"
+                        f"Critique: {value.get('critique')}\n\n"
+                        f"Draft Answer:\n{value.get('draft_answer')}",
+                        title="Human Specialist Review Escalation",
+                        border_style="red",
+                    )
+                )
+                choice = (
+                    typer.prompt("Action? [approve/edit/reject]", default="approve")
+                    .strip()
+                    .lower()
+                )
+                if choice in {"e", "edit"}:
+                    edited_ans = typer.prompt("Enter revised final answer")
+                    next_input = Command(
+                        resume={"approved": True, "edited_answer": edited_ans}
+                    )
+                elif choice in {"a", "approve", "y", "yes"}:
+                    next_input = Command(resume={"approved": True})
+                else:
+                    next_input = Command(
+                        resume={"approved": False, "feedback": "Rejected by specialist."}
+                    )
             else:
                 reply = typer.prompt(f"Input required ({value})")
                 next_input = Command(resume=reply)
@@ -465,6 +634,8 @@ def ask(
         result: dict[str, Any] = dict(snapshot.values)
     finally:
         doc_store.close()
+        if isinstance(store, SqliteStore):
+            store.close()
 
     structured = result.get("structured_result") or {}
     if show_sql and structured.get("sql"):
@@ -521,6 +692,19 @@ def ask(
                 "\n".join(lines),
                 title="Analytics & Visualization",
                 border_style="cyan",
+            )
+        )
+
+    reflection = result.get("reflection") or {}
+    if reflection and not reflection.get("skipped"):
+        status_label = "PASSED" if reflection.get("passed") else "FLAGGED"
+        console.print(
+            Panel(
+                f"Status: {status_label} | Score: {reflection.get('overall_score')} | "
+                f"Retries: {result.get('reflection_retry_count', 0)}\n"
+                f"Critique: {reflection.get('critique', '')}",
+                title="Quality & Reflection Judge",
+                border_style="green" if reflection.get("passed") else "red",
             )
         )
 
