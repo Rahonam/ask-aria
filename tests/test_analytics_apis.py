@@ -339,6 +339,8 @@ def test_analytics_agent_and_orchestrator_routing(tmp_path: Path) -> None:
         registry=registry,
         api_registry=APIConnectorRegistry(),
         checkpointer=create_checkpointer(None),
+        enable_reflection=False,
+        enable_summarization=False,
     )
     res = graph.invoke(
         {"user_query": "Plot 24-month drawdown comparing AGTG and AUSV"},

@@ -106,9 +106,11 @@ uv run aria ask "What concerns did the IC raise about AGTG in Q3 meeting notes?"
 uv run aria ask "Show AGTG's 3-year Sharpe ratio and summarize recent IC meeting notes and emails for AGTG"
 ```
 
-Enable interactive human-in-the-loop (HITL) SQL approval and node-level trace output:
+Enable interactive human-in-the-loop (HITL) gates, user-scoped personalization, and node-level trace output:
 ```bash
-uv run aria ask "Show sector exposure for AGTG" --confirm-sql --trace
+uv run aria ask "Show sector exposure for AGTG" --confirm-sql --review-results --trace
+uv run aria memory set-pref --user analyst_1 --format concise_bullet_table --metrics "Sharpe, Sortino"
+uv run aria memory show --user analyst_1
 ```
 
 ---
@@ -136,13 +138,15 @@ uv run aria apis --filter index-funds
 uv run aria docs-search "semiconductor concentration liquidity" --ticker AGTG
 uv run aria docs-search "institutional fee rebate" --doc-type email --top-k 3
 
-# 5. Verify end-to-end LangGraph flows (Structured SQL, Unstructured RAG, Analytics, and HITL)
+# 5. Verify end-to-end LangGraph flows (Subgraphs, Parallel Send, Reflection, Memory, and HITL)
+uv run aria graph-diagram
 uv run aria ask "List the top 5 Equity funds by 3-year Sharpe ratio with expense ratio under 0.5%" --trace
 uv run aria ask "What concerns did the IC raise about AGTG in Q3 meeting notes?" --trace
 uv run aria ask "Compare AGTG and AUSV over 24 months on Sortino, alpha, and max drawdown, and plot drawdown" --save-chart data/runtime/drawdown.json --trace
 uv run aria ask "Show AGTG's 3-year Sharpe ratio and summarize recent IC meeting notes and emails for AGTG" --trace
 uv run aria ask "How is the fund doing?"                          # Triggers clarification interrupt()
-uv run aria ask "Show sector exposure for AGTG" --confirm-sql     # Triggers SQL HITL confirmation
+uv run aria ask "Show sector exposure for AGTG" --confirm-sql --review-results
+uv run aria memory show
 
 # 6. Verify custom OpenAPI tools (Financial Datasets API; requires FINANCIAL_DATASETS_API_KEY in .env)
 uv run aria ask "What is the latest US Treasury yield curve snapshot?" --trace
@@ -190,17 +194,17 @@ ask-aria/
 │   ├── models.yaml          # Model presets & per-agent defaults
 │   └── datasources.yaml     # Data source & HITL configuration
 ├── src/aria/
-│   ├── agents/              # Structured NL2SQL, Hybrid RAG, and ReAct Analytics agents
+│   ├── agents/              # NL2SQL, Hybrid RAG, ReAct Analytics, and Reflection/Personalization agents
 │   ├── analytics/           # Quant finance engine, Vega-Lite chart builders, Python sandbox
 │   ├── connectors/
 │   │   ├── apis/            # OpenAPI 3.x spec loader -> LangChain StructuredTools
 │   │   ├── structured/      # DuckDB, SQLite, CSV/Parquet connectors & sqlglot guardrails
 │   │   └── unstructured/    # PDF/DOCX/MD/TXT/EML parsers, parent-child chunker, Qdrant+BM25 store
 │   ├── core/                # Settings, per-agent ModelFactory & structured-output helpers
-│   ├── graphs/              # Typed AriaState & LangGraph orchestrator
-│   ├── memory/              # SQLite / in-memory LangGraph checkpointers
+│   ├── graphs/              # Typed AriaState, general_qa_flow & specific_funds_flow subgraphs, orchestrator
+│   ├── memory/              # SQLite checkpointer & BaseStore long-term memory (prefs, feedback, Q&A)
 │   ├── seed/                # Deterministic DuckDB & document generator
-│   └── cli.py               # Typer CLI (seed, ingest, docs-search, apis, models, doctor, sources, ask)
+│   └── cli.py               # Typer CLI (seed, ingest, docs-search, apis, memory, graph-diagram, ask)
 ├── tests/                   # Unit & integration test suite
 ├── Makefile                 # Developer workflow targets
 └── pyproject.toml           # Project metadata, ruff, mypy, pytest config

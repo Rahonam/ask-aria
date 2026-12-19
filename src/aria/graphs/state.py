@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
-import operator
 from typing import Annotated, Any, Literal, TypedDict
 
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
 from pydantic import BaseModel, Field
+
+
+def merge_dict_lists(
+    left: list[dict[str, Any]],
+    right: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Append delta dict items without duplicating parent prefixes across subgraphs."""
+    if not left:
+        return list(right)
+    if len(right) >= len(left) and right[: len(left)] == left:
+        return list(right)
+    return [*left, *right]
 
 
 class ClarificationDecision(BaseModel):
@@ -87,6 +98,8 @@ class AriaState(TypedDict, total=False):
     """Shared state flowing through the Ask ARIA LangGraph orchestrator."""
 
     messages: Annotated[list[AnyMessage], add_messages]
+    user_id: str
+    thread_id: str
     user_query: str
     clarification_needed: bool
     clarification_resolved: bool
@@ -101,6 +114,9 @@ class AriaState(TypedDict, total=False):
     analytics_query: str | None
     selected_source: str
     hitl_confirm_sql: bool
+    hitl_review_results: bool
+    enable_reflection: bool
+    enable_summarization: bool
     proposed_sql: str | None
     proposed_sql_explanation: str | None
     schema_context: str | None
@@ -111,7 +127,16 @@ class AriaState(TypedDict, total=False):
     structured_result: dict[str, Any] | None
     rag_result: dict[str, Any] | None
     analytics_result: dict[str, Any] | None
-    artifacts: list[dict[str, Any]]
+    artifacts: Annotated[list[dict[str, Any]], merge_dict_lists]
+    memory_context: dict[str, Any] | None
+    draft_answer: str | None
     final_answer: str | None
+    reflection: dict[str, Any] | None
+    reflection_retry_count: int
+    reflection_critique: str | None
+    max_reflection_retries: int
+    escalation_score_threshold: float
+    human_review_approved: bool | None
+    conversation_summary: str | None
     model_overrides: dict[str, str]
-    trace_events: Annotated[list[dict[str, Any]], operator.add]
+    trace_events: Annotated[list[dict[str, Any]], merge_dict_lists]

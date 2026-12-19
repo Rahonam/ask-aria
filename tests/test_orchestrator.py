@@ -122,6 +122,8 @@ def test_orchestrator_happy_path_and_sql_self_correction(tmp_path: Path) -> None
         registry=registry,
         api_registry=APIConnectorRegistry(),
         checkpointer=create_checkpointer(None),
+        enable_reflection=False,
+        enable_summarization=False,
     )
 
     config: RunnableConfig = {"configurable": {"thread_id": "t-happy"}}
@@ -177,6 +179,8 @@ def test_orchestrator_clarification_interrupt_and_resume(tmp_path: Path) -> None
         registry=registry,
         api_registry=APIConnectorRegistry(),
         checkpointer=create_checkpointer(tmp_path / "ckpt.sqlite"),
+        enable_reflection=False,
+        enable_summarization=False,
     )
 
     config: RunnableConfig = {"configurable": {"thread_id": "t-clarify"}}
@@ -218,6 +222,8 @@ def test_orchestrator_hitl_sql_confirm_approve_edit_and_decline(tmp_path: Path) 
         registry=registry,
         api_registry=APIConnectorRegistry(),
         checkpointer=create_checkpointer(None),
+        enable_reflection=False,
+        enable_summarization=False,
     )
     cfg1: RunnableConfig = {"configurable": {"thread_id": "t-edit"}}
     paused = graph1.invoke(
@@ -255,6 +261,8 @@ def test_orchestrator_hitl_sql_confirm_approve_edit_and_decline(tmp_path: Path) 
         registry=registry,
         api_registry=APIConnectorRegistry(),
         checkpointer=create_checkpointer(None),
+        enable_reflection=False,
+        enable_summarization=False,
     )
     cfg2: RunnableConfig = {"configurable": {"thread_id": "t-decline"}}
     paused2 = graph2.invoke(
