@@ -439,6 +439,22 @@ def graph_diagram() -> None:
 
 
 @app.command()
+def serve(
+    host: Annotated[str, typer.Option("--host", help="Bind host.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port", help="Bind port.")] = 8000,
+    reload: Annotated[bool, typer.Option("--reload", help="Enable auto-reload.")] = False,
+) -> None:
+    """Start the Ask ARIA FastAPI streaming backend server."""
+    import uvicorn
+
+    console.print(
+        f"[bold cyan]Starting Ask ARIA API[/bold cyan] at http://{host}:{port} "
+        "(docs at /docs)"
+    )
+    uvicorn.run("aria.api.app:create_app", factory=True, host=host, port=port, reload=reload)
+
+
+@app.command()
 def ask(
     query: str = typer.Argument(..., help="Natural-language investment research question."),
     user_id: str = typer.Option(

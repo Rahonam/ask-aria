@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 import sqlglot
 from sqlglot import exp
@@ -77,6 +78,7 @@ def validate_and_normalize_sql(
     *,
     dialect: str = "duckdb",
     max_rows: int = 50,
+    strip_schemas: Iterable[str] | None = None,
 ) -> str:
     """Validate that SQL is a single read-only SELECT/UNION query and enforce LIMIT."""
     if max_rows < 1:
@@ -125,6 +127,17 @@ def validate_and_normalize_sql(
         raise SQLValidationError(
             "SQL query must reference at least one real table (literal/VALUES queries are blocked)."
         )
+
+    if strip_schemas is not None:
+        schema_set = {s.strip().lower() for s in strip_schemas if s and s.strip()}
+        if schema_set:
+            for table in stmt.find_all(exp.Table):
+                db_name = (table.db or "").strip().lower()
+                catalog_name = (table.catalog or "").strip().lower()
+                if db_name in schema_set:
+                    table.set("db", None)
+                if catalog_name in schema_set:
+                    table.set("catalog", None)
 
     limit_node = stmt.args.get("limit")
     should_set_limit = False

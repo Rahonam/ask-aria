@@ -80,6 +80,13 @@ def test_connectors_duckdb_sqlite_and_csv(tmp_path: Path) -> None:
     assert res.row_count == 1
     assert res.rows[0]["ticker"] == "AGTG"
 
+    # Source-qualified table names like `duck.funds` should normalize to unqualified `funds`
+    qualified_res = duck.execute_read_only(
+        "SELECT ticker FROM duck.funds WHERE ticker = 'AGTG'"
+    )
+    assert qualified_res.row_count == 1
+    assert "duck.funds" not in qualified_res.sql
+
     # SQLite source
     sqlite_path = tmp_path / "sample.sqlite"
     con = sqlite3.connect(sqlite_path)

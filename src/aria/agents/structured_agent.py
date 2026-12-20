@@ -52,7 +52,8 @@ _SQL_SYSTEM_PROMPT = """You are a senior financial data engineer writing read-on
 Rules:
 1. Write ONLY a single read-only SELECT (or WITH ... SELECT) query in the specified SQL dialect.
 2. NEVER write INSERT, UPDATE, DELETE, DROP, ALTER, CREATE, or multiple statements.
-3. Use ONLY exact table and column names present in the provided schema.
+3. Use ONLY exact UNQUALIFIED table and column names present in the provided schema
+   (write `FROM funds`, NEVER `FROM aria_duckdb.funds` or `schema.table`).
 4. NEVER fabricate synthetic rows using literal SELECTs without a FROM table or VALUES (...).
 5. Use case-insensitive matching (ILIKE or LOWER(...)) for fund names, categories, or text filters.
 6. Always include an explicit LIMIT (<= 50) unless computing a single-row aggregate.
@@ -120,6 +121,7 @@ def _generate_sql_with_repair(
                 generated.sql,
                 dialect=source.dialect,
                 max_rows=max_rows,
+                strip_schemas=(source.name, "public", "default"),
             )
             return validated, generated.explanation, attempt
         except SQLValidationError as exc:
@@ -160,6 +162,7 @@ def confirm_sql_with_user(
                 edited_sql,
                 dialect=source.dialect,
                 max_rows=max_rows,
+                strip_schemas=(source.name, "public", "default"),
             )
             return True, validated, ""
         return True, sql, ""
@@ -244,7 +247,12 @@ def execute_structured_sql(
 ) -> StructuredAgentOutput:
     """Execute validated SQL with runtime repair loop and summarize results."""
     source = registry.get(source_name)
-    current_sql = validate_and_normalize_sql(sql, dialect=source.dialect, max_rows=max_rows)
+    current_sql = validate_and_normalize_sql(
+        sql,
+        dialect=source.dialect,
+        max_rows=max_rows,
+        strip_schemas=(source.name, "public", "default"),
+    )
     current_explanation = explanation
     total_attempts = initial_attempts
     result: QueryResult | None = None
@@ -273,6 +281,7 @@ def execute_structured_sql(
                 repaired.sql,
                 dialect=source.dialect,
                 max_rows=max_rows,
+                strip_schemas=(source.name, "public", "default"),
             )
             current_explanation = repaired.explanation
 

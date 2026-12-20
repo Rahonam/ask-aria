@@ -220,6 +220,38 @@ class AriaMemoryManager:
         item = self.store.get(("preferences", user_id), "profile")
         return dict(item.value) if item else {}
 
+    def list_users(
+        self,
+        *,
+        default_users: tuple[str, ...] = ("default_analyst",),
+    ) -> list[str]:
+        """Return all known analyst user_ids from BaseStore namespaces plus defaults."""
+        discovered: set[str] = set(default_users)
+        for ns in self.store.list_namespaces(max_depth=2):
+            if len(ns) >= 2 and ns[0] in {"preferences", "feedback", "qa_history"}:
+                uid = str(ns[1]).strip()
+                if uid:
+                    discovered.add(uid)
+        ordered = [u for u in default_users if u in discovered]
+        others = sorted(discovered - set(default_users))
+        return ordered + others
+
+    def ensure_user(
+        self,
+        user_id: str,
+        initial_preferences: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Ensure an analyst profile exists in BaseStore and return its preferences."""
+        current = self.get_preferences(user_id)
+        if not current or initial_preferences:
+            updates = {
+                k: v for k, v in (initial_preferences or {}).items() if v is not None
+            }
+            merged = {**current, **updates}
+            self.store.put(("preferences", user_id), "profile", merged)
+            return merged
+        return current
+
     def update_preferences(self, user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
         """Merge and persist analyst preferences."""
         current = self.get_preferences(user_id)
