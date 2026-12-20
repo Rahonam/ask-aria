@@ -65,7 +65,10 @@ class StructuredDataSource(ABC):
             if filtered:
                 tables = filtered
 
-        lines: list[str] = [f"Source: {self.name} (dialect: {self.dialect})"]
+        lines: list[str] = [
+            f"Source: {self.name} (dialect: {self.dialect}; "
+            f"use unqualified table names only, e.g. `FROM funds`, NOT `{self.name}.funds`)"
+        ]
         for table in tables:
             cols = ", ".join(f"{c.name} ({c.data_type})" for c in table.columns)
             lines.append(f"- Table `{table.name}` (~{table.row_count:,} rows): {cols}")

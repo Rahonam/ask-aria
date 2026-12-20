@@ -90,7 +90,12 @@ class DuckDBSource(StructuredDataSource):
             con.close()
 
     def execute_read_only(self, sql: str, *, max_rows: int = 50) -> QueryResult:
-        safe_sql = validate_and_normalize_sql(sql, dialect=self.dialect, max_rows=max_rows)
+        safe_sql = validate_and_normalize_sql(
+            sql,
+            dialect=self.dialect,
+            max_rows=max_rows,
+            strip_schemas=(self.name, "public", "default"),
+        )
         con = self._connect()
         try:
             cur = con.execute(safe_sql)
@@ -156,7 +161,12 @@ class SQLiteSource(StructuredDataSource):
             con.close()
 
     def execute_read_only(self, sql: str, *, max_rows: int = 50) -> QueryResult:
-        safe_sql = validate_and_normalize_sql(sql, dialect=self.dialect, max_rows=max_rows)
+        safe_sql = validate_and_normalize_sql(
+            sql,
+            dialect=self.dialect,
+            max_rows=max_rows,
+            strip_schemas=(self.name, "public", "default"),
+        )
         con = self._connect()
         try:
             cur = con.execute(safe_sql)
@@ -255,7 +265,12 @@ class CSVDirectorySource(StructuredDataSource):
         return schemas
 
     def execute_read_only(self, sql: str, *, max_rows: int = 50) -> QueryResult:
-        safe_sql = validate_and_normalize_sql(sql, dialect=self.dialect, max_rows=max_rows)
+        safe_sql = validate_and_normalize_sql(
+            sql,
+            dialect=self.dialect,
+            max_rows=max_rows,
+            strip_schemas=(self.name, "public", "default"),
+        )
         con = self._get_connection()
         cur = con.execute(safe_sql)
         columns = [str(d[0]) for d in (cur.description or [])]

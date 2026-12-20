@@ -1,4 +1,4 @@
-.PHONY: setup seed ingest doctor test lint typecheck
+.PHONY: setup seed ingest doctor api frontend test lint typecheck
 
 setup:
 	uv sync --extra dev
@@ -11,6 +11,12 @@ ingest:
 
 doctor:
 	uv run aria doctor
+
+api:
+	uv run aria serve --host 127.0.0.1 --port 8000 --reload
+
+frontend:
+	cd frontend && npm run dev
 
 test:
 	uv run pytest -q

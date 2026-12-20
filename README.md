@@ -97,7 +97,19 @@ Or inspect available model presets and per-agent resolution:
 uv run aria models
 ```
 
-### 6. Query the Fund Universe
+### 6. Query the Fund Universe (CLI or Web Workspace)
+You can interact via the CLI or launch the FastAPI streaming backend + Next.js Analyst Workspace UI:
+
+**Web Workspace (Two terminals):**
+```bash
+# Terminal 1: Start FastAPI SSE & management API (http://127.0.0.1:8000)
+make api
+
+# Terminal 2: Install frontend deps once and start Next.js UI (http://localhost:3000)
+cd frontend && npm install && npm run dev
+```
+
+**CLI:**
 Inspect configured structured data sources and run natural-language queries across structured metrics, unstructured documents, or both:
 ```bash
 uv run aria sources
@@ -153,6 +165,10 @@ uv run aria ask "What is the latest US Treasury yield curve snapshot?" --trace
 uv run aria ask "Get the current central bank interest rates snapshot for FED" --trace
 uv run aria ask "Fetch ETF and index-fund holdings for SPY and summarize top exposures" --trace
 uv run aria ask "Get company facts and financial metrics snapshot for NVDA" --trace
+
+# 7. Verify FastAPI streaming API & Web UI
+uv run aria serve --host 127.0.0.1 --port 8000
+curl -s http://127.0.0.1:8000/api/health | python3 -m json.tool
 ```
 
 ---
@@ -196,6 +212,7 @@ ask-aria/
 ├── src/aria/
 │   ├── agents/              # NL2SQL, Hybrid RAG, ReAct Analytics, and Reflection/Personalization agents
 │   ├── analytics/           # Quant finance engine, Vega-Lite chart builders, Python sandbox
+│   ├── api/                 # FastAPI SSE streaming, HITL resume, uploads & config API
 │   ├── connectors/
 │   │   ├── apis/            # OpenAPI 3.x spec loader -> LangChain StructuredTools
 │   │   ├── structured/      # DuckDB, SQLite, CSV/Parquet connectors & sqlglot guardrails
@@ -204,7 +221,8 @@ ask-aria/
 │   ├── graphs/              # Typed AriaState, general_qa_flow & specific_funds_flow subgraphs, orchestrator
 │   ├── memory/              # SQLite checkpointer & BaseStore long-term memory (prefs, feedback, Q&A)
 │   ├── seed/                # Deterministic DuckDB & document generator
-│   └── cli.py               # Typer CLI (seed, ingest, docs-search, apis, memory, graph-diagram, ask)
+│   └── cli.py               # Typer CLI (seed, ingest, docs-search, apis, memory, graph-diagram, serve, ask)
+├── frontend/                # Next.js + Tailwind + Vega-Lite Analyst Workspace UI
 ├── tests/                   # Unit & integration test suite
 ├── Makefile                 # Developer workflow targets
 └── pyproject.toml           # Project metadata, ruff, mypy, pytest config

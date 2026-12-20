@@ -39,6 +39,8 @@ class AriaSettings(BaseSettings):
     memory_db: Path = Field(default=Path("data/runtime/aria_memory.sqlite"))
     qdrant_path: Path = Field(default=Path("data/runtime/qdrant"))
     rag_store_db: Path = Field(default=Path("data/runtime/aria_rag.sqlite"))
+    uploads_dir: Path = Field(default=Path("data/runtime/uploads"))
+    cors_origins: str = Field(default="http://localhost:3000,http://127.0.0.1:3000")
 
     # Provider endpoints / keys (non-ARIA prefixed standard env vars read explicitly if needed)
     ollama_base_url: str = Field(

@@ -65,12 +65,24 @@ class OllamaHealth(BaseModel):
     error: str | None = None
 
 
+class ModelDiscoveryResult(BaseModel):
+    """Result of probing an Ollama or OpenAI-compatible model endpoint."""
+
+    reachable: bool
+    source_url: str
+    source_kind: Literal["ollama", "openai_compatible", "unknown"] = "unknown"
+    models: list[str] = Field(default_factory=list)
+    error: str | None = None
+
+
 class ModelFactory:
     """Factory that resolves per-agent LLMs from presets, env vars, or runtime overrides."""
 
     def __init__(self, settings: AriaSettings | None = None) -> None:
         self.settings = settings or get_settings()
         self._raw_config = self.settings.load_models_yaml()
+        self._custom_openai_base_url: str | None = None
+        self._last_discovery: ModelDiscoveryResult | None = None
 
     @property
     def active_preset_name(self) -> str:
@@ -212,7 +224,9 @@ class ModelFactory:
                     self.settings.openrouter_api_key or os.getenv("OPENROUTER_API_KEY")
                 )
             elif provider == "vllm":
-                base_url = base_url or "http://127.0.0.1:8000/v1"
+                base_url = (
+                    base_url or self._custom_openai_base_url or "http://127.0.0.1:8000/v1"
+                )
                 openai_key = openai_key or "EMPTY"
             if not openai_key:
                 raise ValueError(f"API key missing for provider '{provider}'.")
@@ -295,3 +309,122 @@ class ModelFactory:
             installed_models=installed,
             missing_models=missing,
         )
+
+    def list_catalog_models(self) -> list[str]:
+        """Return deduplicated provider/model strings defined across YAML presets."""
+        seen: list[str] = []
+        presets = self._raw_config.get("presets", {})
+        if not isinstance(presets, dict):
+            return seen
+        for cfg in presets.values():
+            if not isinstance(cfg, dict):
+                continue
+            defaults = cfg.get("defaults", {})
+            if isinstance(defaults, dict) and defaults.get("model"):
+                prov = str(defaults.get("provider", "ollama")).strip().lower()
+                spec_str = f"{prov}/{str(defaults['model']).strip()}"
+                if spec_str not in seen:
+                    seen.append(spec_str)
+            agents = cfg.get("agents", {})
+            if isinstance(agents, dict):
+                for acfg in agents.values():
+                    if not isinstance(acfg, dict) or not acfg.get("model"):
+                        continue
+                    prov = str(
+                        acfg.get("provider", defaults.get("provider", "ollama"))
+                    ).strip().lower()
+                    spec_str = f"{prov}/{str(acfg['model']).strip()}"
+                    if spec_str not in seen:
+                        seen.append(spec_str)
+        return seen
+
+    def discover_models(
+        self,
+        source_url: str | None = None,
+        *,
+        timeout_s: float = 2.0,
+        update_runtime: bool = False,
+    ) -> ModelDiscoveryResult:
+        """Probe an Ollama (/api/tags) or OpenAI-compatible (/v1/models) endpoint."""
+        clean_url = (source_url or self.settings.ollama_base_url).strip().rstrip("/")
+        if not clean_url:
+            result = ModelDiscoveryResult(
+                reachable=False,
+                source_url="",
+                error="Empty model source URL.",
+            )
+            self._last_discovery = result
+            return result
+
+        last_error: str | None = None
+        if not clean_url.endswith(("/v1", "/models")):
+            try:
+                resp = httpx.get(f"{clean_url}/api/tags", timeout=timeout_s)
+                resp.raise_for_status()
+                payload = resp.json()
+                raw_models = payload.get("models", [])
+                if isinstance(raw_models, list):
+                    models: list[str] = []
+                    for item in raw_models:
+                        if isinstance(item, dict) and item.get("name"):
+                            spec_str = f"ollama/{str(item['name']).strip()}"
+                            if spec_str not in models:
+                                models.append(spec_str)
+                    if update_runtime:
+                        self.settings.ollama_base_url = clean_url
+                    result = ModelDiscoveryResult(
+                        reachable=True,
+                        source_url=clean_url,
+                        source_kind="ollama",
+                        models=models,
+                    )
+                    self._last_discovery = result
+                    return result
+            except Exception as exc:
+                last_error = str(exc)
+
+        if clean_url.endswith("/models"):
+            openai_url = clean_url
+            base_v1 = clean_url[: -len("/models")]
+        elif clean_url.endswith("/v1"):
+            openai_url = f"{clean_url}/models"
+            base_v1 = clean_url
+        else:
+            openai_url = f"{clean_url}/v1/models"
+            base_v1 = f"{clean_url}/v1"
+
+        try:
+            resp = httpx.get(openai_url, timeout=timeout_s)
+            resp.raise_for_status()
+            payload = resp.json()
+            data = payload.get("data", [])
+            if isinstance(data, list):
+                models = []
+                for item in data:
+                    if isinstance(item, dict) and item.get("id"):
+                        mid = str(item["id"]).strip()
+                        spec_str = mid if "/" in mid else f"vllm/{mid}"
+                        if spec_str not in models:
+                            models.append(spec_str)
+                if update_runtime:
+                    self._custom_openai_base_url = base_v1
+                result = ModelDiscoveryResult(
+                    reachable=True,
+                    source_url=clean_url,
+                    source_kind="openai_compatible",
+                    models=models,
+                )
+                self._last_discovery = result
+                return result
+        except Exception as exc:
+            last_error = last_error or str(exc)
+
+        result = ModelDiscoveryResult(
+            reachable=False,
+            source_url=clean_url,
+            source_kind="unknown",
+            models=[],
+            error=last_error or "Endpoint did not return Ollama or OpenAI model lists.",
+        )
+        self._last_discovery = result
+        return result
