@@ -20,6 +20,7 @@ from aria.memory import (
     create_checkpointer,
     create_memory_store,
 )
+from aria.observability import LocalTraceRecorder
 
 
 class AriaAppRuntime:
@@ -35,6 +36,7 @@ class AriaAppRuntime:
         api_registry: APIConnectorRegistry | None = None,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
         store: BaseStore | None = None,
+        tracer: LocalTraceRecorder | None = None,
         enable_reflection: bool = True,
         enable_summarization: bool = True,
     ) -> None:
@@ -46,6 +48,12 @@ class AriaAppRuntime:
         self.checkpointer = checkpointer or create_checkpointer(self.settings.checkpoint_db)
         self.store = store or create_memory_store(self.settings.memory_db)
         self.memory_manager = AriaMemoryManager(self.store)
+        self.tracer = tracer or LocalTraceRecorder(
+            self.settings.traces_path,
+            langfuse_public_key=self.settings.langfuse_public_key,
+            langfuse_secret_key=self.settings.langfuse_secret_key,
+            langfuse_host=self.settings.langfuse_host,
+        )
         self.enable_reflection = enable_reflection
         self.enable_summarization = enable_summarization
         self.default_model_overrides: dict[str, str] = {}

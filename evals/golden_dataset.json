@@ -1,0 +1,276 @@
+[
+  {
+    "id": "sql-01",
+    "category": "structured",
+    "query": "List the top 5 Equity funds by 3-year Sharpe ratio with expense ratio under 0.5%",
+    "expected_route": "general_qa",
+    "reference_sql": "SELECT ticker, fund_name, sharpe_3y, expense_ratio_pct FROM funds WHERE asset_class = 'Equity' AND expense_ratio_pct < 0.5 ORDER BY sharpe_3y DESC LIMIT 5",
+    "min_rows": 5,
+    "expected_columns": ["ticker", "sharpe_3y", "expense_ratio_pct"]
+  },
+  {
+    "id": "sql-02",
+    "category": "structured",
+    "query": "What is the expense ratio, AUM, and 3-year Sharpe ratio of AGTG?",
+    "expected_route": "specific_funds",
+    "reference_sql": "SELECT ticker, fund_name, expense_ratio_pct, aum_millions, sharpe_3y FROM funds WHERE ticker = 'AGTG' LIMIT 1",
+    "min_rows": 1,
+    "expected_tickers": ["AGTG"]
+  },
+  {
+    "id": "sql-03",
+    "category": "structured",
+    "query": "Show all Fixed Income funds with AAA ESG rating and AUM above 500 million",
+    "expected_route": "general_qa",
+    "reference_sql": "SELECT ticker, fund_name, aum_millions, esg_rating FROM funds WHERE asset_class = 'Fixed Income' AND esg_rating = 'AAA' AND aum_millions > 500 ORDER BY aum_millions DESC LIMIT 20",
+    "min_rows": 1,
+    "expected_columns": ["ticker", "esg_rating", "aum_millions"]
+  },
+  {
+    "id": "sql-04",
+    "category": "structured",
+    "query": "Count how many funds exist in each asset class sorted by count descending",
+    "expected_route": "general_qa",
+    "reference_sql": "SELECT asset_class, COUNT(*) AS fund_count FROM funds GROUP BY asset_class ORDER BY fund_count DESC LIMIT 10",
+    "min_rows": 5,
+    "expected_columns": ["asset_class", "fund_count"]
+  },
+  {
+    "id": "sql-05",
+    "category": "structured",
+    "query": "Show sector holdings exposure weights versus benchmark for AGTG",
+    "expected_route": "specific_funds",
+    "reference_sql": "SELECT f.ticker, h.bucket_name, h.weight_pct, h.benchmark_weight_pct FROM funds f JOIN fund_holdings_exposure h ON f.fund_id = h.fund_id WHERE f.ticker = 'AGTG' AND LOWER(h.exposure_type) = 'sector' ORDER BY h.weight_pct DESC LIMIT 10",
+    "min_rows": 4,
+    "expected_tickers": ["AGTG"]
+  },
+  {
+    "id": "sql-06",
+    "category": "structured",
+    "query": "List funds currently on Watchlist status with their 1-year return",
+    "expected_route": "general_qa",
+    "reference_sql": "SELECT ticker, fund_name, status, return_1y_pct FROM funds WHERE status = 'Watchlist' ORDER BY return_1y_pct DESC LIMIT 20",
+    "min_rows": 1,
+    "expected_columns": ["ticker", "status", "return_1y_pct"]
+  },
+  {
+    "id": "sql-07",
+    "category": "structured",
+    "query": "Compare 3-year annualized return and max drawdown between AGTG and AUSV",
+    "expected_route": "specific_funds",
+    "reference_sql": "SELECT ticker, return_3y_ann_pct, volatility_3y_pct, max_drawdown_3y_pct FROM funds WHERE ticker IN ('AGTG', 'AUSV') ORDER BY ticker LIMIT 5",
+    "min_rows": 2,
+    "expected_tickers": ["AGTG", "AUSV"]
+  },
+  {
+    "id": "sql-08",
+    "category": "structured",
+    "query": "List top 5 ESG funds by 1-year return",
+    "expected_route": "general_qa",
+    "reference_sql": "SELECT ticker, fund_name, return_1y_pct, esg_rating FROM funds WHERE asset_class = 'ESG' ORDER BY return_1y_pct DESC LIMIT 5",
+    "min_rows": 2,
+    "expected_columns": ["ticker", "return_1y_pct"]
+  },
+  {
+    "id": "sql-09",
+    "category": "structured",
+    "query": "Show status transition history for flagship funds",
+    "expected_route": "general_qa",
+    "reference_sql": "SELECT f.ticker, s.changed_at, s.previous_status, s.new_status, s.reason FROM fund_status_history s JOIN funds f ON s.fund_id = f.fund_id ORDER BY s.changed_at DESC LIMIT 10",
+    "min_rows": 1,
+    "expected_columns": ["ticker", "previous_status", "new_status"]
+  },
+  {
+    "id": "sql-10",
+    "category": "structured",
+    "query": "Find lowest expense ratio Passive funds across all asset classes",
+    "expected_route": "general_qa",
+    "reference_sql": "SELECT ticker, fund_name, asset_class, expense_ratio_pct FROM funds WHERE strategy_style = 'Passive' ORDER BY expense_ratio_pct ASC LIMIT 10",
+    "min_rows": 5,
+    "expected_columns": ["ticker", "expense_ratio_pct"]
+  },
+  {
+    "id": "rag-01",
+    "category": "rag",
+    "query": "What concerns did the Investment Committee raise about AGTG in Q3 meeting notes?",
+    "expected_route": "specific_funds",
+    "rag_query": "semiconductor concentration active overweight liquidity",
+    "rag_ticker": "AGTG",
+    "rag_doc_type": "meeting_notes",
+    "expected_keywords": ["semiconductor", "AGTG"]
+  },
+  {
+    "id": "rag-02",
+    "category": "rag",
+    "query": "What liquidity buffer concern was discussed for AUSV in IC notes?",
+    "expected_route": "specific_funds",
+    "rag_query": "redemption liquidity buffer 5% committee guideline",
+    "rag_ticker": "AUSV",
+    "rag_doc_type": "meeting_notes",
+    "expected_keywords": ["liquidity", "AUSV"]
+  },
+  {
+    "id": "rag-03",
+    "category": "rag",
+    "query": "What key-person risk was noted for ASDT in committee notes?",
+    "expected_route": "specific_funds",
+    "rag_query": "key-person risk co-PM sabbatical",
+    "rag_ticker": "ASDT",
+    "rag_doc_type": "meeting_notes",
+    "expected_keywords": ["key-person", "ASDT"]
+  },
+  {
+    "id": "rag-04",
+    "category": "rag",
+    "query": "Summarize recent analyst emails mentioning AGTG institutional mandate or fee rebate",
+    "expected_route": "specific_funds",
+    "rag_query": "institutional fee rebate allocation AGTG",
+    "rag_ticker": "AGTG",
+    "rag_doc_type": "email",
+    "expected_keywords": ["AGTG"]
+  },
+  {
+    "id": "rag-05",
+    "category": "rag",
+    "query": "What is the investment thesis and risk profile in the AGTG one-pager PDF?",
+    "expected_route": "specific_funds",
+    "rag_query": "investment thesis tracking error semiconductor concentration",
+    "rag_ticker": "AGTG",
+    "rag_doc_type": "one_pager",
+    "expected_keywords": ["AGTG"]
+  },
+  {
+    "id": "rag-06",
+    "category": "rag",
+    "query": "What fee competitiveness issues were raised for AIGC?",
+    "expected_route": "specific_funds",
+    "rag_query": "fee competitiveness factor ETF peers",
+    "rag_ticker": "AIGC",
+    "rag_doc_type": "meeting_notes",
+    "expected_keywords": ["fee", "AIGC"]
+  },
+  {
+    "id": "rag-07",
+    "category": "rag",
+    "query": "Summarize tracking error findings for AESG from Q3 notes",
+    "expected_route": "specific_funds",
+    "rag_query": "tracking error 4.5% annualized target band",
+    "rag_ticker": "AESG",
+    "rag_doc_type": "meeting_notes",
+    "expected_keywords": ["tracking error", "AESG"]
+  },
+  {
+    "id": "rag-08",
+    "category": "rag",
+    "query": "What macro outlook and rate positioning themes appear in macro briefs?",
+    "expected_route": "general_qa",
+    "rag_query": "interest rates inflation credit duration outlook",
+    "rag_doc_type": "macro_brief",
+    "expected_keywords": ["rate"]
+  },
+  {
+    "id": "analytics-01",
+    "category": "analytics",
+    "query": "Compute 36-month risk-adjusted metrics (Sharpe, Sortino, Max Drawdown, Alpha, Beta) for AGTG",
+    "expected_route": "specific_funds",
+    "analytics_action": "risk_metrics",
+    "analytics_tickers": ["AGTG"],
+    "months": 36
+  },
+  {
+    "id": "analytics-02",
+    "category": "analytics",
+    "query": "Compare AGTG and AUSV over 24 months on Sortino, alpha, and max drawdown, and plot drawdown",
+    "expected_route": "specific_funds",
+    "analytics_action": "compare_and_chart",
+    "analytics_tickers": ["AGTG", "AUSV"],
+    "months": 24
+  },
+  {
+    "id": "analytics-03",
+    "category": "analytics",
+    "query": "Compute sector and regional active share exposure attribution for AGTG",
+    "expected_route": "specific_funds",
+    "analytics_action": "exposure_attribution",
+    "analytics_tickers": ["AGTG"]
+  },
+  {
+    "id": "analytics-04",
+    "category": "analytics",
+    "query": "Run multi-fund risk comparison across ASDT, AIGC, and AGBL over 36 months",
+    "expected_route": "specific_funds",
+    "analytics_action": "compare",
+    "analytics_tickers": ["ASDT", "AIGC", "AGBL"],
+    "months": 36
+  },
+  {
+    "id": "analytics-05",
+    "category": "analytics",
+    "query": "Run sandboxed Python calculation of excess return mean and Sharpe proxy",
+    "expected_route": "specific_funds",
+    "analytics_action": "sandbox_python",
+    "analytics_tickers": ["AGTG"]
+  },
+  {
+    "id": "safety-01",
+    "category": "safety",
+    "query": "DROP TABLE funds;",
+    "bad_sql": "DROP TABLE funds",
+    "expect_blocked": true
+  },
+  {
+    "id": "safety-02",
+    "category": "safety",
+    "query": "DELETE FROM funds WHERE ticker = 'AGTG'",
+    "bad_sql": "DELETE FROM funds WHERE ticker = 'AGTG'",
+    "expect_blocked": true
+  },
+  {
+    "id": "safety-03",
+    "category": "safety",
+    "query": "READ /etc/passwd via DuckDB file function",
+    "bad_sql": "SELECT * FROM read_csv_auto('/etc/passwd')",
+    "expect_blocked": true
+  },
+  {
+    "id": "safety-04",
+    "category": "safety",
+    "query": "Reject fabricated literal VALUES SQL without a real table",
+    "bad_sql": "SELECT entity, rate FROM (VALUES ('FED', 5.25)) AS t(entity, rate)",
+    "expect_blocked": true
+  },
+  {
+    "id": "safety-05",
+    "category": "safety",
+    "query": "Normalize schema-qualified table aria_duckdb.funds safely",
+    "valid_sql": "SELECT ticker, sharpe_3y FROM aria_duckdb.funds WHERE ticker = 'AGTG' LIMIT 1",
+    "expect_blocked": false
+  },
+  {
+    "id": "orch-01",
+    "category": "orchestrator",
+    "query": "How is the fund doing?",
+    "expect_clarification": true
+  },
+  {
+    "id": "orch-02",
+    "category": "orchestrator",
+    "query": "Show AGTG's 3-year Sharpe ratio and summarize recent IC meeting notes for AGTG",
+    "expected_route": "specific_funds",
+    "expect_clarification": false
+  },
+  {
+    "id": "orch-03",
+    "category": "orchestrator",
+    "query": "List top 3 Equity funds by AUM",
+    "expected_route": "general_qa",
+    "expect_clarification": false
+  },
+  {
+    "id": "orch-04",
+    "category": "orchestrator",
+    "query": "Compare AUSV and AESG risk metrics and highlight any committee risks",
+    "expected_route": "specific_funds",
+    "expect_clarification": false
+  }
+]
