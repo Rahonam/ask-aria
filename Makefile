@@ -1,4 +1,4 @@
-.PHONY: setup seed ingest doctor api frontend test lint typecheck
+.PHONY: setup seed ingest doctor api frontend eval traces ci test lint typecheck
 
 setup:
 	uv sync --extra dev
@@ -17,6 +17,14 @@ api:
 
 frontend:
 	cd frontend && npm run dev
+
+eval:
+	uv run aria eval --mode subsystem --min-score 1.0
+
+traces:
+	uv run aria traces --stats
+
+ci: lint typecheck test eval
 
 test:
 	uv run pytest -q

@@ -40,6 +40,7 @@ class AriaSettings(BaseSettings):
     qdrant_path: Path = Field(default=Path("data/runtime/qdrant"))
     rag_store_db: Path = Field(default=Path("data/runtime/aria_rag.sqlite"))
     uploads_dir: Path = Field(default=Path("data/runtime/uploads"))
+    traces_path: Path = Field(default=Path("data/runtime/traces.jsonl"))
     cors_origins: str = Field(default="http://localhost:3000,http://127.0.0.1:3000")
 
     # Provider endpoints / keys (non-ARIA prefixed standard env vars read explicitly if needed)
@@ -51,6 +52,13 @@ class AriaSettings(BaseSettings):
     openrouter_api_key: str | None = Field(default=None, validation_alias="OPENROUTER_API_KEY")
     openai_api_key: str | None = Field(default=None, validation_alias="OPENAI_API_KEY")
     anthropic_api_key: str | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")
+    langfuse_public_key: str | None = Field(
+        default=None, validation_alias="LANGFUSE_PUBLIC_KEY"
+    )
+    langfuse_secret_key: str | None = Field(
+        default=None, validation_alias="LANGFUSE_SECRET_KEY"
+    )
+    langfuse_host: str | None = Field(default=None, validation_alias="LANGFUSE_HOST")
 
     def load_models_yaml(self) -> dict[str, Any]:
         """Load the models YAML configuration file."""

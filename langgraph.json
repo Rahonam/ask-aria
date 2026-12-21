@@ -1,0 +1,7 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "ask_aria": "./src/aria/graphs/studio.py:graph"
+  },
+  "env": ".env"
+}

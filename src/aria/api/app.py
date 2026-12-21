@@ -40,6 +40,7 @@ from aria.connectors.structured import (
 )
 from aria.connectors.unstructured import SUPPORTED_EXTENSIONS
 from aria.core.models import AgentRole
+from aria.observability import NodeTraceRecord, RunTraceRecord
 
 _SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 _SAFE_USER_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
@@ -73,6 +74,10 @@ _OPENAPI_TAGS: list[dict[str, str]] = [
     {
         "name": "Analyst Profiles & Memory",
         "description": "Manage analyst profiles, preferences, feedback, and historic Q&A.",
+    },
+    {
+        "name": "Observability",
+        "description": "Inspect persisted run traces, latency percentiles, and reflection stats.",
     },
 ]
 
@@ -120,6 +125,8 @@ async def _stream_graph_events(
     graph_input: Any,
     thread_id: str,
     user_id: str,
+    *,
+    query_text: str = "",
 ) -> AsyncIterator[str]:
     queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
     loop = asyncio.get_running_loop()
@@ -132,6 +139,8 @@ async def _stream_graph_events(
     def _worker() -> None:
         started_at = time.monotonic()
         last_tick = started_at
+        recorded_nodes: list[NodeTraceRecord] = []
+        observed_route: str | None = None
         _emit("run_started", {"thread_id": thread_id, "user_id": user_id})
         try:
             interrupt_payload: Any = None
@@ -156,23 +165,67 @@ async def _stream_graph_events(
                     data = _extract_node_summary(str(node_name), node_payload)
                     data["elapsed_ms"] = elapsed_ms
                     data["thread_id"] = thread_id
+                    if data.get("route"):
+                        observed_route = str(data["route"])
+                    recorded_nodes.append(
+                        NodeTraceRecord(node=str(node_name), elapsed_ms=elapsed_ms)
+                    )
                     _emit("node_update", data)
 
-            if interrupt_payload is None:
+            total_ms = int((time.monotonic() - started_at) * 1000)
+            if interrupt_payload is not None:
+                runtime.tracer.record(
+                    RunTraceRecord(
+                        source="api",
+                        thread_id=thread_id,
+                        user_id=user_id,
+                        preset=runtime.model_factory.active_preset_name,
+                        query=query_text,
+                        route=observed_route,
+                        status="interrupted",
+                        total_ms=total_ms,
+                        nodes=recorded_nodes,
+                    )
+                )
+            else:
                 snapshot = graph.get_state(config)
                 values = dict(snapshot.values)
+                structured_res = values.get("structured_result") or {}
+                rag_res = values.get("rag_result") or {}
+                analytics_res = values.get("analytics_result") or {}
+                reflection = values.get("reflection") or {}
+                artifacts = values.get("artifacts") or []
+                runtime.tracer.record(
+                    RunTraceRecord(
+                        source="api",
+                        thread_id=thread_id,
+                        user_id=user_id,
+                        preset=runtime.model_factory.active_preset_name,
+                        query=query_text or str(values.get("user_query") or ""),
+                        route=values.get("route") or observed_route,
+                        status="completed",
+                        total_ms=total_ms,
+                        nodes=recorded_nodes,
+                        reflection_score=reflection.get("overall_score"),
+                        reflection_passed=reflection.get("passed"),
+                        sql_executed=structured_res.get("sql"),
+                        tools_used=list(analytics_res.get("tools_used") or []),
+                        citations_count=len(rag_res.get("citations") or []),
+                        artifacts_count=len(artifacts),
+                    )
+                )
                 _emit(
                     "completed",
                     {
                         "thread_id": thread_id,
-                        "total_ms": int((time.monotonic() - started_at) * 1000),
+                        "total_ms": total_ms,
                         "route": values.get("route"),
                         "target_tickers": values.get("target_tickers") or [],
                         "final_answer": values.get("final_answer") or "",
                         "structured_result": values.get("structured_result"),
                         "rag_result": values.get("rag_result"),
                         "analytics_result": values.get("analytics_result"),
-                        "artifacts": values.get("artifacts") or [],
+                        "artifacts": artifacts,
                         "reflection": values.get("reflection"),
                         "reflection_retry_count": values.get("reflection_retry_count") or 0,
                         "conversation_summary": values.get("conversation_summary"),
@@ -180,6 +233,20 @@ async def _stream_graph_events(
                     },
                 )
         except Exception as exc:
+            runtime.tracer.record(
+                RunTraceRecord(
+                    source="api",
+                    thread_id=thread_id,
+                    user_id=user_id,
+                    preset=runtime.model_factory.active_preset_name,
+                    query=query_text,
+                    route=observed_route,
+                    status="error",
+                    total_ms=int((time.monotonic() - started_at) * 1000),
+                    nodes=recorded_nodes,
+                    error=str(exc),
+                )
+            )
             _emit("error", {"thread_id": thread_id, "detail": str(exc)})
         finally:
             loop.call_soon_threadsafe(queue.put_nowait, None)
@@ -281,7 +348,7 @@ def create_app(runtime: AriaAppRuntime | None = None) -> FastAPI:
             "model_overrides": merged_overrides,
         }
         return StreamingResponse(
-            _stream_graph_events(rt, payload, tid, req.user_id),
+            _stream_graph_events(rt, payload, tid, req.user_id, query_text=req.query),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -290,7 +357,13 @@ def create_app(runtime: AriaAppRuntime | None = None) -> FastAPI:
     async def chat_resume(req: ChatResumeRequest) -> StreamingResponse:
         rt = _rt()
         return StreamingResponse(
-            _stream_graph_events(rt, Command(resume=req.resume), req.thread_id, "resumed"),
+            _stream_graph_events(
+                rt,
+                Command(resume=req.resume),
+                req.thread_id,
+                "resumed",
+                query_text="resume",
+            ),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -576,5 +649,19 @@ def create_app(runtime: AriaAppRuntime | None = None) -> FastAPI:
         }
         merged = rt.memory_manager.update_preferences(user_id, updates)
         return {"user_id": user_id, "preferences": merged}
+
+    @app.get("/api/traces", tags=["Observability"])
+    def list_traces(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]:
+        rt = _rt()
+        records = rt.tracer.list_recent(limit=limit)
+        return {
+            "count": len(records),
+            "traces": [r.model_dump() for r in records],
+        }
+
+    @app.get("/api/traces/stats", tags=["Observability"])
+    def trace_stats() -> dict[str, Any]:
+        rt = _rt()
+        return rt.tracer.summary_stats().model_dump()
 
     return app

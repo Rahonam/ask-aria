@@ -169,6 +169,12 @@ uv run aria ask "Get company facts and financial metrics snapshot for NVDA" --tr
 # 7. Verify FastAPI streaming API & Web UI
 uv run aria serve --host 127.0.0.1 --port 8000
 curl -s http://127.0.0.1:8000/api/health | python3 -m json.tool
+
+# 8. Verify automated evaluations & observability traces
+uv run aria eval --mode subsystem --min-score 1.0
+uv run aria traces --limit 10
+uv run aria traces --stats
+curl -s http://127.0.0.1:8000/api/traces/stats | python3 -m json.tool
 ```
 
 ---
@@ -192,38 +198,55 @@ ARIA_RAG_MODEL=ollama/qwen3.5:4b-mlx
 ### Data Sources & Governance
 Structured sources, document directories, vector store settings, custom OpenAPI specs (`apis.specs`), and HITL thresholds are configured in [configs/datasources.yaml](configs/datasources.yaml).
 
+### Observability, Evals & Release Tooling
+- **Run Traces & Optional Langfuse:** Every CLI (`aria ask`) and FastAPI (`/api/chat/stream`) run appends structured latency, route, SQL, citation, and reflection metrics to `data/runtime/traces.jsonl` (`aria traces --stats`, `GET /api/traces`). Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (or start `docker compose --profile observability up`) to forward traces to Langfuse.
+- **Automated Benchmark Suite:** Run deterministic subsystem checks across SQL, RAG, quantitative analytics, safety guardrails, and graph topology (`make eval`) or end-to-end live model runs (`uv run aria eval --mode live --preset local-default --limit 10`) against [evals/golden_dataset.json](evals/golden_dataset.json).
+- **LangGraph Studio & Containers:** [langgraph.json](langgraph.json) exports the compiled graph via [studio.py](src/aria/graphs/studio.py); [docker-compose.yml](docker-compose.yml) packages the API, frontend, and optional Langfuse stack.
+
 ---
 
 ## Development
 
 ### Common Commands
 ```bash
+make eval       # Run deterministic golden dataset evals (outputs evals/EVAL_REPORT.md)
+make traces     # Display local run trace summary & latency percentiles
 make test       # Run pytest suite
 make lint       # Run ruff checks
 make typecheck  # Run strict mypy type checking
+make ci         # Run lint, typecheck, test, and eval together
 ```
 
-### Current Repository Layout
+### Repository Layout
 ```text
 ask-aria/
+├── .github/workflows/       # GitHub Actions CI (lint, mypy, pytest, evals, frontend build)
 ├── configs/
 │   ├── models.yaml          # Model presets & per-agent defaults
 │   └── datasources.yaml     # Data source & HITL configuration
+├── evals/
+│   ├── golden_dataset.json  # Benchmark suite (SQL, RAG, analytics, safety, routing)
+│   └── EVAL_REPORT.md       # Generated evaluation summary report
 ├── src/aria/
 │   ├── agents/              # NL2SQL, Hybrid RAG, ReAct Analytics, and Reflection/Personalization agents
 │   ├── analytics/           # Quant finance engine, Vega-Lite chart builders, Python sandbox
-│   ├── api/                 # FastAPI SSE streaming, HITL resume, uploads & config API
+│   ├── api/                 # FastAPI SSE streaming, HITL resume, uploads, traces & config API
 │   ├── connectors/
 │   │   ├── apis/            # OpenAPI 3.x spec loader -> LangChain StructuredTools
 │   │   ├── structured/      # DuckDB, SQLite, CSV/Parquet connectors & sqlglot guardrails
 │   │   └── unstructured/    # PDF/DOCX/MD/TXT/EML parsers, parent-child chunker, Qdrant+BM25 store
 │   ├── core/                # Settings, per-agent ModelFactory & structured-output helpers
-│   ├── graphs/              # Typed AriaState, general_qa_flow & specific_funds_flow subgraphs, orchestrator
+│   ├── evals/               # Golden dataset loader & subsystem/live benchmark runner
+│   ├── graphs/              # Typed AriaState, general_qa_flow & specific_funds_flow subgraphs, studio
 │   ├── memory/              # SQLite checkpointer & BaseStore long-term memory (prefs, feedback, Q&A)
+│   ├── observability/       # JSONL run trace recorder & optional Langfuse forwarding
 │   ├── seed/                # Deterministic DuckDB & document generator
-│   └── cli.py               # Typer CLI (seed, ingest, docs-search, apis, memory, graph-diagram, serve, ask)
-├── frontend/                # Next.js + Tailwind + Vega-Lite Analyst Workspace UI
+│   └── cli.py               # Typer CLI (seed, ingest, docs-search, apis, memory, eval, traces, serve, ask)
+├── frontend/                # Next.js + Tailwind + Vega-Lite + Mermaid Analyst Workspace UI
 ├── tests/                   # Unit & integration test suite
+├── Dockerfile               # API container image
+├── docker-compose.yml       # Optional containerized API, frontend & Langfuse stack
+├── langgraph.json           # LangGraph Studio configuration
 ├── Makefile                 # Developer workflow targets
 └── pyproject.toml           # Project metadata, ruff, mypy, pytest config
 ```

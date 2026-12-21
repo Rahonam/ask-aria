@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -25,8 +26,10 @@ from aria.connectors.structured import StructuredConnectorRegistry
 from aria.connectors.unstructured import HybridDocumentStore
 from aria.core.config import get_settings
 from aria.core.models import AgentRole, ModelFactory
+from aria.evals import format_eval_markdown, run_live_evals, run_subsystem_evals
 from aria.graphs import build_aria_graph
 from aria.memory import AriaMemoryManager, SqliteStore, create_checkpointer, create_memory_store
+from aria.observability import LocalTraceRecorder, NodeTraceRecord, RunTraceRecord
 from aria.seed import seed_all
 
 app = typer.Typer(name="aria", help="Ask ARIA - Multi-agent investment research CLI.")
@@ -525,6 +528,15 @@ def ask(
     api_registry = APIConnectorRegistry.from_settings(settings)
     checkpointer = create_checkpointer(settings.checkpoint_db)
     store = create_memory_store(settings.memory_db)
+    tracer = LocalTraceRecorder(
+        settings.traces_path,
+        langfuse_public_key=settings.langfuse_public_key,
+        langfuse_secret_key=settings.langfuse_secret_key,
+        langfuse_host=settings.langfuse_host,
+    )
+    started_at = time.monotonic()
+    last_tick = started_at
+    recorded_nodes: list[NodeTraceRecord] = []
     try:
         graph = build_aria_graph(
             model_factory=factory,
@@ -555,10 +567,14 @@ def ask(
         while True:
             interrupt_payload: Any = None
             for update in graph.stream(next_input, config=config, stream_mode="updates"):
+                now = time.monotonic()
+                step_ms = int((now - last_tick) * 1000)
+                last_tick = now
                 if "__interrupt__" in update and update["__interrupt__"]:
                     interrupt_payload = update["__interrupt__"][0]
                     continue
                 for node_name in update:
+                    recorded_nodes.append(NodeTraceRecord(node=str(node_name), elapsed_ms=step_ms))
                     console.print(f"[dim]• completed node:[/dim] [cyan]{node_name}[/cyan]")
 
             if interrupt_payload is None:
@@ -648,6 +664,45 @@ def ask(
 
         snapshot = graph.get_state(config)
         result: dict[str, Any] = dict(snapshot.values)
+        total_ms = int((time.monotonic() - started_at) * 1000)
+        structured_res = result.get("structured_result") or {}
+        rag_res = result.get("rag_result") or {}
+        analytics_res = result.get("analytics_result") or {}
+        refl_res = result.get("reflection") or {}
+        tracer.record(
+            RunTraceRecord(
+                source="cli",
+                thread_id=tid,
+                user_id=user_id,
+                preset=factory.active_preset_name,
+                query=query,
+                route=result.get("route"),
+                status="completed",
+                total_ms=total_ms,
+                nodes=recorded_nodes,
+                reflection_score=refl_res.get("overall_score"),
+                reflection_passed=refl_res.get("passed"),
+                sql_executed=structured_res.get("sql"),
+                tools_used=list(analytics_res.get("tools_used") or []),
+                citations_count=len(rag_res.get("citations") or []),
+                artifacts_count=len(result.get("artifacts") or []),
+            )
+        )
+    except Exception as exc:
+        tracer.record(
+            RunTraceRecord(
+                source="cli",
+                thread_id=thread_id or "cli-error",
+                user_id=user_id,
+                preset=factory.active_preset_name,
+                query=query,
+                status="error",
+                total_ms=int((time.monotonic() - started_at) * 1000),
+                nodes=recorded_nodes,
+                error=str(exc),
+            )
+        )
+        raise
     finally:
         doc_store.close()
         if isinstance(store, SqliteStore):
@@ -736,6 +791,151 @@ def ask(
         console.print("[bold]Trace Events:[/bold]")
         for event in result.get("trace_events", []):
             console.print(f"  • {event}")
+
+
+@app.command("traces")
+def traces_cmd(
+    limit: Annotated[int, typer.Option("--limit", "-n", help="Recent traces to show.")] = 15,
+    stats: Annotated[bool, typer.Option("--stats", help="Show aggregate latency stats.")] = False,
+) -> None:
+    """Inspect local JSONL run traces and latency/reflection statistics."""
+    settings = get_settings()
+    tracer = LocalTraceRecorder(settings.traces_path)
+    if stats:
+        st = tracer.summary_stats()
+        console.print(
+            Panel(
+                f"Total runs: {st.total_runs} (completed={st.completed_runs}, "
+                f"interrupted={st.interrupted_runs}, error={st.error_runs})\n"
+                f"Avg latency: {st.avg_latency_ms:.1f} ms | "
+                f"P95 latency: {st.p95_latency_ms:.1f} ms\n"
+                f"Avg reflection score: {st.avg_reflection_score}\n"
+                f"Routes: {st.route_counts}",
+                title=f"Observability Summary ({settings.traces_path})",
+                border_style="cyan",
+            )
+        )
+        return
+
+    items = tracer.list_recent(limit=limit)
+    if not items:
+        console.print(f"[yellow]No traces recorded yet at {settings.traces_path}.[/yellow]")
+        return
+
+    table = Table(title=f"Recent Runs (showing {len(items)})")
+    table.add_column("Run", style="cyan")
+    table.add_column("Source", style="blue")
+    table.add_column("Route", style="magenta")
+    table.add_column("Status")
+    table.add_column("Latency", justify="right")
+    table.add_column("Refl", justify="right")
+    table.add_column("Query")
+    for item in items:
+        refl_str = (
+            f"{item.reflection_score:.2f}" if item.reflection_score is not None else "—"
+        )
+        table.add_row(
+            item.run_id[:8],
+            item.source,
+            item.route or "—",
+            item.status,
+            f"{item.total_ms}ms",
+            refl_str,
+            item.query[:60],
+        )
+    console.print(table)
+
+
+@app.command("eval")
+def eval_cmd(
+    mode: Annotated[
+        Literal["subsystem", "live"],
+        typer.Option("--mode", help="Run deterministic subsystem checks or full live graph."),
+    ] = "subsystem",
+    dataset: Annotated[
+        Path,
+        typer.Option("--dataset", help="Path to golden benchmark JSON."),
+    ] = Path("evals/golden_dataset.json"),
+    preset: Annotated[
+        str | None,
+        typer.Option("--preset", help="Preset name for live evaluation."),
+    ] = None,
+    category: Annotated[
+        list[str] | None,
+        typer.Option("--category", "-c", help="Filter to one or more categories."),
+    ] = None,
+    limit: Annotated[
+        int | None,
+        typer.Option("--limit", help="Maximum number of cases to execute."),
+    ] = None,
+    min_score: Annotated[
+        float,
+        typer.Option("--min-score", help="Minimum pass rate [0..1] required to succeed."),
+    ] = 0.8,
+    json_out: Annotated[
+        Path | None,
+        typer.Option("--json-out", help="Write raw JSON eval report to path."),
+    ] = Path("evals/results/latest_eval.json"),
+    md_out: Annotated[
+        Path | None,
+        typer.Option("--md-out", help="Write Markdown eval report to path."),
+    ] = Path("evals/EVAL_REPORT.md"),
+) -> None:
+    """Run Ask ARIA's automated evaluation suite against the golden dataset."""
+    settings = get_settings()
+    cat_set = set(category) if category else None
+    if mode == "live":
+        summary = run_live_evals(
+            dataset_path=dataset,
+            settings=settings,
+            preset=preset,
+            categories=cat_set,
+            limit=limit,
+        )
+    else:
+        summary = run_subsystem_evals(
+            dataset_path=dataset,
+            settings=settings,
+            categories=cat_set,
+            limit=limit,
+        )
+
+    table = Table(title=f"Ask ARIA Evaluation ({summary.mode} | preset={summary.preset})")
+    table.add_column("Category", style="cyan")
+    table.add_column("Passed", justify="right")
+    table.add_column("Total", justify="right")
+    table.add_column("Pass Rate", justify="right")
+    table.add_column("Avg Score", justify="right")
+    table.add_column("Avg Latency", justify="right")
+    for cat, stats in sorted(summary.category_breakdown.items()):
+        table.add_row(
+            cat,
+            str(stats["passed"]),
+            str(stats["total"]),
+            f"{stats['pass_rate'] * 100:.1f}%",
+            f"{stats['avg_score']:.3f}",
+            f"{stats['avg_latency_ms']:.1f}ms",
+        )
+    console.print(table)
+    console.print(
+        f"[bold]Overall:[/bold] {summary.passed_cases}/{summary.total_cases} passed "
+        f"({summary.pass_rate * 100:.1f}%), avg_score={summary.avg_score:.3f}, "
+        f"avg_latency={summary.avg_latency_ms:.1f}ms"
+    )
+
+    if json_out:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(summary.model_dump_json(indent=2), encoding="utf-8")
+    if md_out:
+        md_out.parent.mkdir(parents=True, exist_ok=True)
+        md_out.write_text(format_eval_markdown(summary), encoding="utf-8")
+        console.print(f"[dim]Report written to {md_out}[/dim]")
+
+    if summary.pass_rate < min_score:
+        console.print(
+            f"[red]Eval pass rate {summary.pass_rate:.2%} below threshold {min_score:.2%}[/red]"
+        )
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":
